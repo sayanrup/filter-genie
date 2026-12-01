@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 940" width="1000" height="940" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title>Filter Genie pipeline: inputs, the six steps of one Generate, and outputs</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <!-- card -->
+  <rect x="0.5" y="0.5" width="999" height="939" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="40" y="44" font-size="22" font-weight="700" fill="#0f172a">How one Generate works</text>
+  <text x="40" y="68" font-size="13" fill="#64748b">Code does every count, option list and rule. The model is asked only for judgement. Steps 1–6 run once per MCAT.</text>
+
+  <!-- ===== inputs ===== -->
+  <g font-size="12.5">
+    <rect x="46" y="92" width="172" height="70" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+    <text x="132" y="118" text-anchor="middle" font-weight="600" fill="#0f172a">1 · SERP keywords</text>
+    <text x="132" y="138" text-anchor="middle" fill="#64748b" font-size="11.5">Search Console export</text>
+
+    <rect x="230" y="92" width="172" height="70" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+    <text x="316" y="118" text-anchor="middle" font-weight="600" fill="#0f172a">2 · Internal search</text>
+    <text x="316" y="138" text-anchor="middle" fill="#64748b" font-size="11.5">site-search keywords</text>
+
+    <rect x="414" y="92" width="172" height="70" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+    <text x="500" y="118" text-anchor="middle" font-weight="600" fill="#0f172a">3 · Category context</text>
+    <text x="500" y="136" text-anchor="middle" fill="#64748b" font-size="11.5">notes or Spec Audit JSON</text>
+
+    <rect x="598" y="92" width="172" height="70" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+    <text x="684" y="118" text-anchor="middle" font-weight="600" fill="#0f172a">4 · ISQ ranking</text>
+    <text x="684" y="136" text-anchor="middle" fill="#64748b" font-size="11.5">ranked specs or live ISQs</text>
+
+    <rect x="782" y="92" width="172" height="70" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+    <text x="868" y="118" text-anchor="middle" font-weight="600" fill="#0f172a">5 · Product listings</text>
+    <text x="868" y="138" text-anchor="middle" fill="#64748b" font-size="11.5">JSON / CSV / XLSX</text>
+  </g>
+  <!-- 3 + 4 can be fetched -->
+  <text x="500" y="154" text-anchor="middle" font-size="10.5" font-weight="600" fill="#2563eb">↻ “Fetch inputs 3 &amp; 4”</text>
+  <text x="684" y="154" text-anchor="middle" font-size="10.5" font-weight="600" fill="#2563eb">↻ “Fetch inputs 3 &amp; 4”</text>
+
+  <!-- inputs → step 1 -->
+  <g stroke="#94a3b8" stroke-width="1.5" fill="none">
+    <path d="M132 162 V200 M316 162 V200 M500 162 V200 M684 162 V200 M868 162 V200 M132 200 H868"/>
+  </g>  <path d="M500 200 V226" stroke="#64748b" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- ===== step 1 ===== -->
+  <rect x="200" y="228" width="600" height="72" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="222" y="254" font-size="15" font-weight="700" fill="#0f172a">1 · Read &amp; total the data</text>
+  <rect x="716" y="240" width="64" height="20" rx="10" fill="#3b82f6"/>
+  <text x="748" y="254" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">CODE</text>
+  <text x="222" y="276" font-size="12.5" fill="#334155">parse files · give each MCAT its own keywords · mine terms · flatten and profile listings</text>
+  <text x="222" y="292" font-size="11.5" fill="#64748b">skills 01, 02, 04, 12 (code parts)</text>
+
+  <!-- split -->
+  <g stroke="#64748b" stroke-width="1.5" fill="none">
+    <path d="M500 300 V320 M295 320 H705"/>
+    <path d="M295 320 V344" marker-end="url(#arrow)"/>
+    <path d="M705 320 V344" marker-end="url(#arrow)"/>
+  </g>
+  <text x="512" y="316" font-size="11.5" font-style="italic" fill="#64748b">in parallel</text>
+
+  <!-- ===== step 2 / 3 ===== -->
+  <rect x="100" y="346" width="390" height="80" rx="12" fill="#fff7ed" stroke="#ea8a1f" stroke-width="1.5"/>
+  <text x="120" y="372" font-size="15" font-weight="700" fill="#0f172a">2 · Label keyword terms</text>
+  <rect x="404" y="358" width="70" height="20" rx="10" fill="#ea8a1f"/>
+  <text x="439" y="372" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">MODEL</text>
+  <text x="120" y="394" font-size="12.5" fill="#334155">each search term → dimension + value</text>
+  <text x="120" y="412" font-size="11.5" fill="#64748b">skill 02 (+13 for several MCATs)</text>
+
+  <rect x="510" y="346" width="390" height="80" rx="12" fill="#fff7ed" stroke="#ea8a1f" stroke-width="1.5"/>
+  <text x="530" y="372" font-size="15" font-weight="700" fill="#0f172a">3 · Merge listing spec names</text>
+  <rect x="814" y="358" width="70" height="20" rx="10" fill="#ea8a1f"/>
+  <text x="849" y="372" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">MODEL</text>
+  <text x="530" y="394" font-size="12.5" fill="#334155">one spec written two ways → one name</text>
+  <text x="530" y="412" font-size="11.5" fill="#64748b">skill 04 · skipped with under 2 spec names</text>
+
+  <!-- join -->
+  <g stroke="#64748b" stroke-width="1.5" fill="none">
+    <path d="M295 426 V446 M705 426 V446 M295 446 H705"/>
+    <path d="M500 446 V470" marker-end="url(#arrow)"/>
+  </g>
+  <text x="512" y="462" font-size="11.5" font-style="italic" fill="#64748b">demand totalled in code (skill 03)</text>
+
+  <!-- ===== step 4 ===== -->
+  <rect x="200" y="472" width="600" height="80" rx="12" fill="#fff7ed" stroke="#ea8a1f" stroke-width="1.5"/>
+  <text x="222" y="498" font-size="15" font-weight="700" fill="#0f172a">4 · Design the filter panel</text>
+  <rect x="714" y="484" width="70" height="20" rx="10" fill="#ea8a1f"/>
+  <text x="749" y="498" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">MODEL</text>
+  <text x="222" y="520" font-size="12.5" fill="#334155">master prompt: which filters, which tier and rank, how confident and why</text>
+  <text x="222" y="538" font-size="11.5" fill="#64748b">skills 07, 01, 03, 06, 05, 08, 10 (+12) · links evidence rows, writes no numbers or options</text>
+  <path d="M500 552 V576" stroke="#64748b" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- ===== step 5 ===== -->
+  <rect x="200" y="578" width="600" height="72" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="222" y="604" font-size="15" font-weight="700" fill="#0f172a">5 · Check &amp; fix the output</text>
+  <rect x="716" y="590" width="64" height="20" rx="10" fill="#3b82f6"/>
+  <text x="748" y="604" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">CODE</text>
+  <text x="222" y="626" font-size="12.5" fill="#334155">fill numbers and options from the evidence · auto-fix tier rules · High / Medium / Low per value</text>
+  <text x="222" y="642" font-size="11.5" fill="#64748b">skills 09, 11 · every fix is listed as a warning</text>
+  <path d="M500 650 V674" stroke="#64748b" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- ===== step 6 ===== -->
+  <rect x="200" y="676" width="600" height="72" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="222" y="702" font-size="15" font-weight="700" fill="#0f172a">6 · Select ISQs &amp; values</text>
+  <rect x="660" y="688" width="120" height="20" rx="10" fill="#3b82f6"/>
+  <text x="720" y="702" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">CODE + ≤1 MODEL</text>
+  <text x="222" y="724" font-size="12.5" fill="#334155">clean values · pair measurements with the category document · pick what is shown</text>
+  <text x="222" y="740" font-size="11.5" fill="#64748b">skill 15 · the model is called only for pairs code can't match</text>
+
+  <!-- to outputs -->
+  <g stroke="#94a3b8" stroke-width="1.5" fill="none">
+    <path d="M500 748 V768 M132 768 H868"/>
+    <path d="M132 768 V786" marker-end="url(#arrow)"/>
+    <path d="M316 768 V786" marker-end="url(#arrow)"/>
+    <path d="M500 768 V786" marker-end="url(#arrow)"/>
+    <path d="M684 768 V786" marker-end="url(#arrow)"/>
+    <path d="M868 768 V786" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- ===== outputs ===== -->
+  <g font-size="12.5">
+    <rect x="46" y="788" width="172" height="62" rx="10" fill="#f0fdf4" stroke="#22a05a"/>
+    <text x="132" y="813" text-anchor="middle" font-weight="600" fill="#0f172a">Filter table</text>
+    <text x="132" y="832" text-anchor="middle" fill="#64748b" font-size="11.5">tier · rank · options · why</text>
+
+    <rect x="230" y="788" width="172" height="62" rx="10" fill="#f0fdf4" stroke="#22a05a"/>
+    <text x="316" y="813" text-anchor="middle" font-weight="600" fill="#0f172a">Value confidence</text>
+    <text x="316" y="832" text-anchor="middle" fill="#64748b" font-size="11.5">High / Medium / Low</text>
+
+    <rect x="414" y="788" width="172" height="62" rx="10" fill="#f0fdf4" stroke="#22a05a"/>
+    <text x="500" y="813" text-anchor="middle" font-weight="600" fill="#0f172a">Selected ISQs</text>
+    <text x="500" y="832" text-anchor="middle" fill="#64748b" font-size="11.5">ISQs + values shown</text>
+
+    <rect x="598" y="788" width="172" height="62" rx="10" fill="#f0fdf4" stroke="#22a05a"/>
+    <text x="684" y="813" text-anchor="middle" font-weight="600" fill="#0f172a">Exports</text>
+    <text x="684" y="832" text-anchor="middle" fill="#64748b" font-size="11.5">.md · .xlsx · .csv · .json</text>
+
+    <rect x="782" y="788" width="172" height="62" rx="10" fill="#f0fdf4" stroke="#22a05a"/>
+    <text x="868" y="813" text-anchor="middle" font-weight="600" fill="#0f172a">Saved results</text>
+    <text x="868" y="832" text-anchor="middle" fill="#64748b" font-size="11.5">browser + Firebase</text>
+  </g>
+
+  <!-- legend -->
+  <g font-size="12" fill="#334155">
+    <rect x="46" y="884" width="18" height="14" rx="4" fill="#eff6ff" stroke="#3b82f6"/>
+    <text x="72" y="896">Code (no model)</text>
+    <rect x="196" y="884" width="18" height="14" rx="4" fill="#fff7ed" stroke="#ea8a1f"/>
+    <text x="222" y="896">One model call, answer checked by code</text>
+    <rect x="482" y="884" width="18" height="14" rx="4" fill="#f8fafc" stroke="#94a3b8"/>
+    <text x="508" y="896">Input (↻ can be fetched)</text>
+    <rect x="652" y="884" width="18" height="14" rx="4" fill="#f0fdf4" stroke="#22a05a"/>
+    <text x="678" y="896">Output</text>
+  </g>
+  <text x="46" y="922" font-size="11.5" fill="#64748b">Re-run from any step: earlier answers are reused from cache, so re-running step 4 costs one call and step 5 costs nothing.</text>
+</svg>
