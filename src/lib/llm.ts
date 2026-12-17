@@ -5,6 +5,11 @@ export interface LlmSettings {
   apiKey: string;
   baseUrl: string;
   model: string;
+  /**
+   * OpenRouter only: the provider's service tier, sent as `service_tier`. "flex" is cheaper but
+   * slower; "default" asks for the normal tier. Left out, the workspace's own default applies.
+   */
+  serviceTier?: string;
 }
 
 export const DEFAULT_BASE_URLS: Record<Provider, string> = {
@@ -279,6 +284,8 @@ export interface ChatMessage {
 export interface Usage {
   prompt_tokens?: number;
   completion_tokens?: number;
+  /** USD actually billed, as OpenRouter reports it (other providers leave it out). */
+  cost?: number;
 }
 
 export interface CallOptions {
@@ -430,6 +437,9 @@ export async function chat(
       if (settings.provider === "openrouter") {
         // Route to the cheapest provider serving this model.
         if (sortByPrice) body["provider"] = { sort: "price" };
+        if (settings.serviceTier) body["service_tier"] = settings.serviceTier;
+        // Ask for the billed cost in the response's usage.
+        body["usage"] = { include: true };
         // Thinking is off for small tasks and capped for the design step: uncapped thinking is what
         // makes some models look "stuck" (and it bills as output).
         if (opts.reasoning === "off") body["reasoning"] = { enabled: false };
@@ -584,10 +594,12 @@ export function extractJson<T = unknown>(text: string): T {
 }
 
 export function addUsage(total: Usage, u: Usage): Usage {
-  return {
+  const sum: Usage = {
     prompt_tokens: (total.prompt_tokens ?? 0) + (u.prompt_tokens ?? 0),
     completion_tokens: (total.completion_tokens ?? 0) + (u.completion_tokens ?? 0),
   };
+  if (total.cost != null || u.cost != null) sum.cost = (total.cost ?? 0) + (u.cost ?? 0);
+  return sum;
 }
 
 /**

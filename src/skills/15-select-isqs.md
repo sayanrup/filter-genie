@@ -128,6 +128,10 @@ Processing Plant` under Milk Processing Plant and Machines, are left out;
    triple = 3); a bare number counts when the name states the noun; a sum (`2+1 Flavour`) is kept as written.
 
 6. **Shown values:** only High and Medium. With **3 or more High** values, the Medium ones are not shown.
+   A **Tier 2** ISQ shows at most its **4 strongest** values (`MAX_TIER2_VALUES`; picked best first, then put
+   in display order). A value of **more than 6 words** (`MAX_VALUE_WORDS`; words in brackets not counted, so
+   `0.5 inch (12 mm)` is 2) is a seller's sentence, not an option, and is dropped like junk, wherever it comes
+   from (the data, listings, the live ISQ or the category document). The final check fails on either.
    Values taken from a live ISQ keep the live order.
    **Numeric values are listed smallest first**: a measurement by its numbers (`4 x 4 ft`, `4 x 6 ft`,
    `10 x 10 ft`; a range by where it starts, `Up to …` first and `Above …` last), and text values that all
@@ -140,8 +144,10 @@ Processing Plant` under Milk Processing Plant and Machines, are left out;
 8. **Tier 1** at any confidence; **Tier 2 only when High**.
 9. Two ISQs for one attribute (`Size` and `Dimensions`) are **both** shown, not merged; a value shown under
    both stays under the one where it is stronger.
-10. The **tier is the only test**: how many values an ISQ has doesn't decide whether it is shown. Its values are
-    its High and Medium ones; an ISQ with none of those shows the values it has (Low).
+10. The **tier decides**, with one exception: an ISQ left with **0 or 1 values** to show (after junk, values over
+    6 words and the rules above are applied) is **not shown**, with the note "Only N value(s) left to show", and
+    the final check fails on a shown ISQ with fewer than 2. Its values are its High and Medium ones; an ISQ with
+    none of those shows the values it has (Low).
 11. **Every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High ISQ is shown** — there is no cap on how many.
     When nothing needs the document, no pairing call is made (`isqsNeedingDoc()`).
 12. The spec importance ranking (input 4) is used **last**: only to choose between two otherwise equal ISQs.
@@ -154,7 +160,7 @@ Processing Plant` under Milk Processing Plant and Machines, are left out;
     model put in Tier 3 (or Tier 2 below High) isn't used, the tier is the model's call. Otherwise a new Tier 1
     ISQ is added. Either way it is marked `added_from` (`live` / `doc`) and its note says why.
 
-**Shown** (`isShown()`) means Tier 1 (High, Medium or Low) or Tier 2 High — nothing else (never Price or
+**Shown** (`isShown()`) means Tier 1 (High, Medium or Low) or Tier 2 High, with at least 2 values to show — nothing else (never Price or
 Location). The "Shown" tag, the table's "N ISQs shown" count and the "Selected ISQs (.json)" download all use it,
 so a result saved under earlier rules reads the same way: every Tier 1 / Tier 2 High ISQ is in the download.
 

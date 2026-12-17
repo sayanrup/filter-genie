@@ -37,10 +37,12 @@ import { levelFor, type ValueConfidence, type ValueLevel } from "./value-confide
  *            3. thin ISQ (one High value or none): listing values the keywords missed, then the category
  *               document: a Medium / Low value of ours that it lists goes up a level, and up to 3 of its own
  *               values are added (at the level the data gives them, Medium at the least)
- *            4. only High and Medium values are shown; with 3 or more High, only the High ones. Numeric values
- *               are listed smallest first, the rest best first
+ *            4. only High and Medium values are shown; with 3 or more High, only the High ones; a Tier 2 ISQ
+ *               shows its 4 strongest at most; a value of more than 6 words (brackets not counted) is a
+ *               seller's sentence and never kept. Numeric values are listed smallest first, the rest best first
  *   ISQs     5. Tier 1 at any confidence, Tier 2 only when High; never Tier 3, Price or Location
- *            6. the tier is the only test (not how many values); two ISQs for one attribute are both shown
+ *            6. the tier decides, but an ISQ with 0 or 1 values to show is not shown; two ISQs for one attribute
+ *               are both shown
  *            7. every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one is shown; no cap on how many
  *   check    8. every rule above is verified on the result; a failure is a warning
  */
@@ -58,6 +60,10 @@ export const MIN_GOOD_MEASURES = 3;
 export const MIN_VALUES = 2;
 /** Values taken from a category document that lists more than this are cut to it (fewest). */
 export const MAX_DOC_VALUES = 12;
+/** A value longer than this many words is a seller's sentence, not an option ("Truck and Trailer Roof Sealing…"). */
+export const MAX_VALUE_WORDS = 6;
+/** A Tier 2 ISQ shows at most this many values: its strongest ones. */
+export const MAX_TIER2_VALUES = 4;
 
 // Whole words only: "Capacity" and "Electricity" are not places.
 export const PRICE_NAME = /\b(price|budget|cost)\b/i;
@@ -72,8 +78,16 @@ const JUNK =
   /^(others?|all( types?)?|any( types?)?|etc\.?|n\.?a\.?|n\/a|none|nil|not applicable|various|multiple|custom(i[sz]ed?)?|customer|costomer|as ?(per|par)\b.*|on (request|demand)|available|text)$/i;
 /** Not one option but a choice or a span of them: "Large or Small", "Both Thick or Thin". */
 const VAGUE = /\bor\b|^both\b/i;
+/** Words in a value, not counting what is in brackets: "0.5 inch (12 mm)" is 2 words. */
+const wordCount = (v: string) =>
+  v
+    .replace(/\([^)]*\)/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+const tooLong = (v: string) => wordCount(v) > MAX_VALUE_WORDS;
 const isJunk = (v: string) =>
-  isOther(v) || JUNK.test(v.trim().replace(/\s+/g, " ")) || VAGUE.test(v.trim());
+  isOther(v) || JUNK.test(v.trim().replace(/\s+/g, " ")) || VAGUE.test(v.trim()) || tooLong(v);
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const LEVEL_RANK: Record<ValueLevel, number> = { High: 0, Medium: 1, Low: 2 };
 const lift = (l: ValueLevel): ValueLevel => (l === "Low" ? "Medium" : "High");
@@ -365,12 +379,12 @@ export function isEligible(f: FilterRow): boolean {
 }
 
 /**
- * Shown as an ISQ: every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one, and nothing else (never Price
- * or Location). The tier is the only test. The "Shown" tag, the "N ISQs shown" count and the "Selected ISQs (.json)"
- * download all use this, so a result saved under earlier rules reads the same way.
+ * Shown as an ISQ: every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one with at least MIN_VALUES values
+ * to show, and nothing else (never Price or Location). The "Shown" tag, the "N ISQs shown" count and the "Selected
+ * ISQs (.json)" download all use this, so a result saved under earlier rules reads the same way.
  */
 export function isShown(f: FilterRow): boolean {
-  return isEligible(f);
+  return isEligible(f) && (f.selected_values ?? f.values ?? []).length >= MIN_VALUES;
 }
 
 const sorted = (items: Item[]) =>
@@ -1236,7 +1250,12 @@ function inOrder(w: Work, items: Item[]): Item[] {
  */
 function shown(w: Work): Item[] {
   const high = highs(w);
-  return ordered(w, high.length >= HIGH_ONLY_AT ? high : strong(w));
+  return ordered(w, capped(w, high.length >= HIGH_ONLY_AT ? high : strong(w)));
+}
+
+/** A Tier 2 ISQ keeps its MAX_TIER2_VALUES strongest values (picked best first, then put in display order). */
+function capped(w: Work, items: Item[]): Item[] {
+  return w.f.tier === "Tier 2" ? sorted(items).slice(0, MAX_TIER2_VALUES) : items;
 }
 
 /**
@@ -1346,8 +1365,8 @@ export function selectIsqs(
     }
 
   // 5–7 · which ISQs are shown: every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one, and nothing
-  // else. The tier is the only test — not how many values an ISQ has, nor whether another ISQ holds the same
-  // attribute — and there is no cap on how many.
+  // else — not whether another ISQ holds the same attribute — and there is no cap on how many. One left with
+  // fewer than MIN_VALUES values to show isn't shown (below, once its values are known).
   const reason = new Map<Work, string>();
   for (const w of works) {
     const f = w.f;
@@ -1367,7 +1386,16 @@ export function selectIsqs(
     else delete f.value_confidence;
     // Its High and Medium values; an ISQ with none of those still shows what it has (Low), not nothing.
     const showing = shownOf.get(w)!;
-    f.selected_values = (showing.length ? showing : all).map((it) => it.vc.value);
+    f.selected_values = (showing.length ? showing : ordered(w, capped(w, w.items))).map(
+      (it) => it.vc.value,
+    );
+    // An ISQ with 0 or 1 values left to show isn't a filter a buyer can use: not shown.
+    const n = f.selected_values.length;
+    if (!reason.has(w) && n < MIN_VALUES)
+      reason.set(
+        w,
+        `Only ${n} value${n === 1 ? "" : "s"} left to show (needs at least ${MIN_VALUES})`,
+      );
     f.selected = !reason.has(w);
     if (reason.has(w)) f.select_note = reason.get(w)!;
     else delete f.select_note;
@@ -1513,6 +1541,8 @@ export function checkSelection(filters: FilterRow[]): string[] {
     if (f.tier === "Tier 3") failed.push(`${name} is Tier 3 but is shown.`);
     if (f.tier === "Tier 2" && f.confidence !== "High")
       failed.push(`${name} is Tier 2 with ${f.confidence} confidence but is shown.`);
+    if (values.length < MIN_VALUES)
+      failed.push(`${name} is shown with ${values.length} value(s) (at least ${MIN_VALUES}).`);
     // An ISQ with no High or Medium value shows its Low ones instead (it is shown whatever its values).
     const weak = values.filter((v) => level.get(v) !== "High" && level.get(v) !== "Medium");
     if (weak.length && weak.length < values.length)
@@ -1520,6 +1550,13 @@ export function checkSelection(filters: FilterRow[]): string[] {
     const high = values.filter((v) => level.get(v) === "High").length;
     if (high >= HIGH_ONLY_AT && high < values.length)
       failed.push(`${name} has ${high} High values but still shows Medium ones.`);
+    const long = values.filter(tooLong);
+    if (long.length)
+      failed.push(`${name} shows values longer than ${MAX_VALUE_WORDS} words: ${long.join(", ")}.`);
+    if (f.tier === "Tier 2" && values.length > MAX_TIER2_VALUES)
+      failed.push(
+        `${name} is Tier 2 but shows ${values.length} values (at most ${MAX_TIER2_VALUES}).`,
+      );
 
     // Measurements: every value a quantity, all of one kind, one unit and the same count of numbers; a
     // Length, Width or Height is always one number.
