@@ -116,7 +116,7 @@ Every Generate runs the same 6 steps per MCAT (see the diagram at the top):
 | 3    | Merge listing spec names | One model call + code checks  | 04, 05                             | No listings, or fewer than 2 spec names                      |
 | 4    | Design the filter panel  | Master prompt + code checks   | 07, 12, 01, 03, 06, 05, 08, 09, 10 | Never                                                        |
 | 5    | Check & fix the output   | Code                          | 09, 11                             | Never                                                        |
-| 6    | Select ISQs & values     | Code + at most one model call | 15                                 | The call is skipped when nothing needs the category document |
+| 6    | Select ISQs & values     | Code + up to two small calls  | 15                                 | The call is skipped when nothing needs the category document |
 
 - **Steps 2 and 3 run in parallel.** Price words, places and sizes are labelled by code for free; only the
   top 150 remaining search terms go to the model.
@@ -285,6 +285,7 @@ system prompt for a step = base.md + the "## Prompt" section of each skill doc l
 | `13-mcat-labelling.md`             | Whose qualifiers to label when keywords cover several MCATs             | Step 2, multi-MCAT runs                                                           |
 | `14-numeric-ranges.md`             | Lower and upper bounds for numeric values                               | Range display in code (`ranges.ts`); its prompt isn't called by the current steps |
 | `15-select-isqs.md`                | Pairing ISQs with the category document; what is shown                  | Step 6                                                                            |
+| `16-same-value.md`                 | One option written twice: other word forms, misspellings                | Step 6, only when two values look alike                                           |
 
 Each skill doc has a short header (what the layer does and which code implements it), a
 `## What the code does` section for deterministic layers, and a `## Prompt` section: the **only** part sent

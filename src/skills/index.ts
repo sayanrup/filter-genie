@@ -19,6 +19,7 @@ import s12 from "./12-mcat-scope.md?raw";
 import s13 from "./13-mcat-labelling.md?raw";
 import s14 from "./14-numeric-ranges.md?raw";
 import s15 from "./15-select-isqs.md?raw";
+import s16 from "./16-same-value.md?raw";
 
 export interface SkillDoc {
   id: string;
@@ -60,11 +61,12 @@ export const SKILLS = {
   mcatLabelling: doc("mcatLabelling", "13-mcat-labelling.md", s13),
   numericRanges: doc("numericRanges", "14-numeric-ranges.md", s14),
   selectIsqs: doc("selectIsqs", "15-select-isqs.md", s15),
+  sameValue: doc("sameValue", "16-same-value.md", s16),
 } satisfies Record<string, SkillDoc>;
 
 export type SkillId = keyof typeof SKILLS;
 
-export type StageId = "label" | "fields" | "design" | "ranges" | "select";
+export type StageId = "label" | "fields" | "design" | "ranges" | "spelling" | "select";
 
 /** Which skill docs make up each stage's system prompt, in order (base.md is always first). */
 export const STAGES: Record<StageId, { title: string; skills: SkillId[] }> = {
@@ -84,6 +86,7 @@ export const STAGES: Record<StageId, { title: string; skills: SkillId[] }> = {
     ],
   },
   ranges: { title: "Numeric ranges — lower and upper bounds", skills: ["numericRanges"] },
+  spelling: { title: "Look-alike values — which are misspellings", skills: ["sameValue"] },
   select: { title: "Category document — pair ISQs and values", skills: ["selectIsqs"] },
 };
 

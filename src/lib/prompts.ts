@@ -16,6 +16,7 @@ import { composeSystemPrompt, MCAT_SKILLS } from "@/skills";
 import { describeKeywordSelection, nameTokens, type McatScope } from "./mcats";
 import type { FilterRow } from "./filter-gen";
 import type { DocMcat } from "./category-doc";
+import type { SpellingSuspect } from "./same-value";
 
 /*
  * System prompts are assembled from the skill docs in src/skills (base.md + one .md per layer).
@@ -420,6 +421,18 @@ export function buildDocMatchUser(mcatName: string, filters: FilterRow[], doc: D
     block("ISQS", lines.join("\n")),
     block("DOCUMENT_ISQS", doc.isqs.map((q) => `${q.name}: ${q.values.join(" | ")}`).join("\n")),
   ].join("\n");
+}
+
+// ───────────────────────────── 5 · look-alike values ─────────────────────────────
+
+export const SPELLING_SYSTEM = composeSystemPrompt("spelling");
+
+/** Words of one ISQ that look alike (skill 16), each with a value it is in: the model says which are misspelt. */
+export function buildSpellingUser(mcatName: string, suspects: SpellingSuspect[]) {
+  const lines = suspects.map(
+    (s, i) => `${i + 1}. [${s.isq}] "${s.a}" (in "${s.aIn}") / "${s.b}" (in "${s.bIn}")`,
+  );
+  return [`MCAT: ${mcatName}`, block("PAIRS", lines.join("\n"))].join("\n");
 }
 
 // ───────────────────────────── 3 · master filter-design prompt ─────────────────────────────

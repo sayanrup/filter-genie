@@ -20,6 +20,7 @@ import {
   type Quantity,
   type QuantityShape,
 } from "./quantity";
+import { respell, type Respellings, variantKey } from "./same-value";
 import { levelFor, type ValueConfidence, type ValueLevel } from "./value-confidence";
 
 /*
@@ -267,7 +268,11 @@ interface Sources {
   spec: string | null;
 }
 
-function sourcesOf(f: FilterRow, ev: Pick<Evidence, "aggregation" | "listing">): Sources {
+function sourcesOf(
+  f: FilterRow,
+  ev: Pick<Evidence, "aggregation" | "listing">,
+  spelling?: Map<string, string>,
+): Sources {
   const dim = f.linked_dimension
     ? ev.aggregation?.dimensions.find((d) => norm(d.name) === norm(f.linked_dimension!))
     : undefined;
@@ -278,10 +283,10 @@ function sourcesOf(f: FilterRow, ev: Pick<Evidence, "aggregation" | "listing">):
   for (const v of dim?.values ?? []) {
     const demand: Record<string, number> = {};
     for (const [src, b] of Object.entries(v.bySource)) if (b) demand[src] = b.share;
-    raws.push({ label: v.value, demand, listings: 0 });
+    raws.push({ label: respell(v.value, spelling), demand, listings: 0 });
   }
   for (const [label, n] of spec?.all ?? spec?.top ?? [])
-    raws.push({ label, demand: {}, listings: n });
+    raws.push({ label: respell(label, spelling), demand: {}, listings: n });
   return { raws, filled: spec?.filled ?? 0, dim: dim?.name ?? null, spec: spec?.key ?? null };
 }
 
@@ -452,8 +457,10 @@ function buildWork(
   f: FilterRow,
   ev: Pick<Evidence, "aggregation" | "listing">,
   pair: DocPair | null,
+  /** Misspelt words of this ISQ → the right ones (skill 16): its data is read with them put right. */
+  spelling?: Map<string, string>,
 ): Work {
-  const src = sourcesOf(f, ev);
+  const src = sourcesOf(f, ev, spelling);
   const base = f.values.map((v) => v.trim()).filter((v) => v && !isJunk(v));
   // "MS" and "Mild Steel (MS)" are one value when this ISQ's own values say so.
   const shorts = shortForms([...base, ...src.raws.map((r) => r.label)]);
@@ -654,6 +661,7 @@ function buildWork(
   if (w.measure && w.docShaped && w.pair && w.eligible) {
     const fromDoc: Item[] = [];
     for (const v of w.pair.isq.values) {
+      if (isJunk(v)) continue;
       const key = w.keyOf(v);
       if (!key || fromDoc.some((it) => it.key === key)) continue;
       const own = w.items.find((it) => it.key === key);
@@ -676,7 +684,36 @@ function buildWork(
   }
 
   dropGenerics(w);
+  mergeVariants(w);
   return w;
+}
+
+/**
+ * Text ISQs: values with the same words in another form or order are one ("Wall Mount" / "Wall Mounted", skill 16),
+ * and so are two that are written the same. The stronger one stays (the first on a tie) and their numbers are added.
+ */
+function mergeVariants(w: Work) {
+  if (w.measure) return;
+  const kept = new Map<string, Item>();
+  const done: string[] = [];
+  for (const it of [...w.items]) {
+    const value = it.vc.value;
+    const key = variantKey(value, valueTokens(value)) ?? value.toLowerCase();
+    const first = kept.get(key);
+    if (!first) {
+      kept.set(key, it);
+      continue;
+    }
+    const stronger =
+      LEVEL_RANK[it.vc.level] - LEVEL_RANK[first.vc.level] || shareOf(first) - shareOf(it);
+    const [keep, drop] = stronger < 0 ? [it, first] : [first, it];
+    absorb(w, keep, drop);
+    kept.set(key, keep);
+    w.items = w.items.filter((x) => x !== drop);
+    done.push(`${drop.vc.value} counted as ${keep.vc.value}`);
+  }
+  if (done.length)
+    w.notes.push(`"${w.f.name}": the same value in another form: ${done.join("; ")}.`);
 }
 
 /**
@@ -762,7 +799,9 @@ function absorb(w: Work, keep: Item, drop: Item) {
  * Text ISQs: a generic value beside a specific one is a duplicate. With one specific ("Office" beside "Portable
  * Office") the two are one value: the stronger spelling stays (the specific one on a tie) and their numbers are
  * added. With several ("Wood" beside "Pine Wood" and "Teak Wood") the specifics are the real options, so the
- * generic goes.
+ * generic goes — unless the data uses it more than all of them together ("Polyester" on 7 listings, "Knitted
+ * Polyester" and "100% Polyester" on 1 each): then it is the option, and they are counted with it. Not when that
+ * leaves no second value: "Leather" alone is no filter, "Genuine Leather" and "Synthetic Leather" are.
  */
 function dropGenerics(w: Work) {
   if (w.measure) return;
@@ -772,7 +811,13 @@ function dropGenerics(w: Work) {
     for (const a of w.items) {
       const specifics = w.items.filter((b) => b !== a && isGenericOf(a.vc.value, b.vc.value));
       if (!specifics.length) continue;
-      if (specifics.length >= 2) {
+      const together = specifics.reduce((n, b) => n + shareOf(b), 0);
+      const left = w.items.length - specifics.length;
+      if (specifics.length >= 2 && left >= 2 && shareOf(a) > together) {
+        for (const b of specifics) absorb(w, a, b);
+        w.items = w.items.filter((x) => !specifics.includes(x));
+        done.push(`${specifics.map((b) => b.vc.value).join(", ")} counted as ${a.vc.value}`);
+      } else if (specifics.length >= 2) {
         w.items = w.items.filter((x) => x !== a);
         done.push(
           `${a.vc.value} dropped (${specifics.map((b) => b.vc.value).join(", ")} are the specific ones)`,
@@ -816,9 +861,12 @@ function boost(w: Work) {
       const found = docKeys.get(it.key) ?? (paired ? w.labelOf(paired) : undefined);
       if (!found) continue;
       // Our wording stays when the document's adds a figure ours doesn't have: "Electric" is not
-      // "0.5 kW Electric", which is one of several ratings the document wrote into one value.
+      // "0.5 kW Electric", which is one of several ratings the document wrote into one value. It also stays when
+      // the document's is no option (over MAX_VALUE_WORDS, junk): "Stainless Steel" isn't its whole sentence.
       const docLabel =
-        !w.measure && hasFigure(found) && !hasFigure(it.vc.value) ? it.vc.value : found;
+        isJunk(found) || (!w.measure && hasFigure(found) && !hasFigure(it.vc.value))
+          ? it.vc.value
+          : found;
       const to = lift(it.vc.level);
       lifted.push(
         `${it.vc.value}${docLabel !== it.vc.value ? ` → ${docLabel}` : ""} (${it.vc.level} → ${to})`,
@@ -881,6 +929,7 @@ function boost(w: Work) {
   if (room > 0 && pair) {
     for (const v of pair.isq.values) {
       if (room <= 0) break;
+      if (isJunk(v)) continue;
       const key = w.keyOf(v);
       const label = w.labelOf(v);
       // A document value already paired with one of ours is that value, not a new one.
@@ -1326,11 +1375,16 @@ export function selectIsqs(
   /** This MCAT's live ISQs (input 4 as JSON): where a text ISQ mixing figures with words takes its values. */
   liveIsqs: DocMcat | null = null,
   /** The MCAT's name (for values that are the MCAT itself, or contradict it) and its category document. */
-  opts: { mcat?: string | undefined; doc?: DocMcat | null } = {},
+  opts: {
+    mcat?: string | undefined;
+    doc?: DocMcat | null;
+    /** Misspelt words per ISQ, by its position in `filters` (skill 16). */
+    spelling?: Respellings;
+  } = {},
 ): SelectReport {
   const pairOf = new Map(pairs.map((p) => [p.filter, p]));
-  const works = filters.map((f) =>
-    buildWork(f, ev, isEligible(f) ? (pairOf.get(f) ?? null) : null),
+  const works = filters.map((f, i) =>
+    buildWork(f, ev, isEligible(f) ? (pairOf.get(f) ?? null) : null, opts.spelling?.get(i)),
   );
   const notes: string[] = [];
   const warnings: string[] = [];
@@ -1341,6 +1395,8 @@ export function selectIsqs(
 
   for (const w of works) boost(w);
   for (const w of works) declutter(w, liveIsqs, opts.mcat ?? "");
+  // Again: the document, the listings and the live ISQ may have added a value in another form.
+  for (const w of works) mergeVariants(w);
 
   // A value shown under two ISQs stays under the one where it is stronger (text values only).
   const shownOf = new Map(works.map((w) => [w, shown(w)]));

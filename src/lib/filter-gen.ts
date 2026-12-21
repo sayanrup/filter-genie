@@ -43,6 +43,7 @@ import {
   DOC_MATCH_SYSTEM,
   FIELD_MAP_SYSTEM,
   LABEL_RETRY_NOTE,
+  SPELLING_SYSTEM,
   TERM_LABEL_SYSTEM,
   TERM_LABEL_SYSTEM_MCAT,
   designSystemFor,
@@ -52,8 +53,10 @@ import {
   type PromptBudget,
   buildDocMatchUser,
   buildFieldMapUser,
+  buildSpellingUser,
   buildTermLabelUser,
 } from "./prompts";
+import { parseRespellings, respell, spellingSuspects, type Respellings } from "./same-value";
 import type { DimensionSpec, ValueRange } from "./ranges";
 import {
   docContextText,
@@ -1880,6 +1883,45 @@ export async function runPipeline(
   // One small call pairs the ISQs that need it with the category document. The bounds step is switched off.
   step("select", "running");
   {
+    const mcatName = prep.mcat?.name ?? doc?.name ?? result.category_name ?? "";
+    // Reuse the cached answers unless this step or an earlier one it depends on is being run again.
+    const reuse = from !== "select" && from !== "prepare";
+    let stepCalls = 0;
+    let stepUsage: Usage = {};
+
+    // Misspelt values first ("Satan" is "Satin", skill 16), so the pairing below sees them put right.
+    const suspects = spellingSuspects(result.filters);
+    let spelling: Respellings = new Map();
+    if (suspects.length) {
+      try {
+        const out = await ask(
+          "select",
+          "4 · Look-alike values — which are misspellings",
+          () => [
+            { role: "system", content: SPELLING_SYSTEM },
+            { role: "user", content: buildSpellingUser(mcatName, suspects) },
+          ],
+          Math.min(1500, 200 + suspects.length * 40),
+          "off",
+          reuse,
+        );
+        spelling = parseRespellings(out.data, suspects);
+        stepUsage = addUsage(stepUsage, out.usage);
+        stepCalls += out.cached ? 0 : 1;
+      } catch (err) {
+        if ((err as Error).name === "AbortError") throw err;
+        warnings.push(
+          `Misspelt values: the check failed (${(err as Error).message}), so ${suspects.length} look-alike pair(s) were left as they are.`,
+        );
+      }
+    }
+    const respelt: string[] = [];
+    for (const [i, map] of spelling) {
+      const f = result.filters[i]!;
+      f.values = f.values.map((v) => respell(v, map));
+      respelt.push(`"${f.name}": ${[...map].map(([a, b]) => `${a} → ${b}`).join(", ")}`);
+    }
+
     const need = doc?.isqs.length ? isqsNeedingDoc(result.filters, evidence) : [];
     // Measurements are paired with the document in code: by name, or a figure by its unit ("cc"); only the rest
     // (thin ISQs) need the model.
@@ -1887,8 +1929,6 @@ export async function runPipeline(
     const sure = doc ? measurementPairs(need, doc, unitOf) : new Map();
     const toAsk = need.filter((f) => !sure.has(f));
     let data: unknown = null;
-    let stepCalls = 0;
-    let stepUsage: Usage = {};
     let cached = false;
     let compact = false;
     let failedCall = "";
@@ -1903,11 +1943,11 @@ export async function runPipeline(
           ],
           Math.min(1800, 300 + toAsk.length * 150),
           "off",
-          from !== "select" && from !== "prepare",
+          reuse,
         );
         ({ data, cached, compact } = out);
-        stepUsage = out.usage;
-        stepCalls = cached ? 0 : 1;
+        stepUsage = addUsage(stepUsage, out.usage);
+        stepCalls += cached ? 0 : 1;
       } catch (err) {
         if ((err as Error).name === "AbortError") throw err;
         // Code still pairs identical names and values, so the step isn't lost.
@@ -1919,8 +1959,9 @@ export async function runPipeline(
     }
     const pairs = doc ? parseDocPairs(data, need, doc, unitOf) : [];
     const report = selectIsqs(result.filters, evidence, pairs, prep.dims.ranking, live, {
-      mcat: prep.mcat?.name ?? doc?.name ?? result.category_name,
+      mcat: mcatName,
       doc,
+      spelling,
     });
     warnings.push(...report.warnings, ...report.failed.map((x) => `Check failed: ${x}`));
     const shown = result.filters.filter((f) => f.selected);
@@ -1955,6 +1996,9 @@ export async function runPipeline(
         }`,
         pairs.length
           ? `Paired with the category document:\n${pairs.map((p) => `  ${p.filter.name} ↔ ${p.isq.name}`).join("\n")}`
+          : "",
+        suspects.length
+          ? `Look-alike words asked about: ${suspects.map((s) => `${s.a} / ${s.b}`).join(", ")}\nMisspelt: ${respelt.join("; ") || "none"}`
           : "",
         report.notes.length
           ? `What was changed:\n${report.notes.map((x) => `  • ${x}`).join("\n")}`
