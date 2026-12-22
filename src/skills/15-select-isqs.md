@@ -75,9 +75,7 @@ exist, their tier or their confidence.
    - generic beside specific. With **one** specific (`Office` beside `Portable Office`) the two are one
      value: the stronger spelling stays (the specific one on a tie) and their numbers are added. With
      **several** (`Wood` beside `Pine Wood` and `Teak Wood`) the specifics are the real options, so the
-     generic goes, unless the data uses it more than all of them together (`Polyester` on 7 listings, `Knitted
-     Polyester` and `100% Polyester` on 1 each): then it stays and they are counted with it,
-     as long as at least two values remain. A combination (`MS With GI`, `FRP And PVC`) is not a kind of its parts, so both stay.
+     generic goes. A combination (`MS With GI`, `FRP And PVC`) is not a kind of its parts, so both stay.
    - a short form run into its number, and spellings of one word: `SS304` = `SS 304` = `Stainless Steel 304`;
      `Hr` = `Hour`; `Automated` = `Automatic`; `Auto` = `Automatic`; `Flavour` = `Flavor`
    - not values at all, and left out: `Other`, `All`, `Any`, `Etc`, `NA`, `Custom`, `As per requirement` (also

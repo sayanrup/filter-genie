@@ -799,9 +799,7 @@ function absorb(w: Work, keep: Item, drop: Item) {
  * Text ISQs: a generic value beside a specific one is a duplicate. With one specific ("Office" beside "Portable
  * Office") the two are one value: the stronger spelling stays (the specific one on a tie) and their numbers are
  * added. With several ("Wood" beside "Pine Wood" and "Teak Wood") the specifics are the real options, so the
- * generic goes — unless the data uses it more than all of them together ("Polyester" on 7 listings, "Knitted
- * Polyester" and "100% Polyester" on 1 each): then it is the option, and they are counted with it. Not when that
- * leaves no second value: "Leather" alone is no filter, "Genuine Leather" and "Synthetic Leather" are.
+ * generic goes.
  */
 function dropGenerics(w: Work) {
   if (w.measure) return;
@@ -811,13 +809,7 @@ function dropGenerics(w: Work) {
     for (const a of w.items) {
       const specifics = w.items.filter((b) => b !== a && isGenericOf(a.vc.value, b.vc.value));
       if (!specifics.length) continue;
-      const together = specifics.reduce((n, b) => n + shareOf(b), 0);
-      const left = w.items.length - specifics.length;
-      if (specifics.length >= 2 && left >= 2 && shareOf(a) > together) {
-        for (const b of specifics) absorb(w, a, b);
-        w.items = w.items.filter((x) => !specifics.includes(x));
-        done.push(`${specifics.map((b) => b.vc.value).join(", ")} counted as ${a.vc.value}`);
-      } else if (specifics.length >= 2) {
+      if (specifics.length >= 2) {
         w.items = w.items.filter((x) => x !== a);
         done.push(
           `${a.vc.value} dropped (${specifics.map((b) => b.vc.value).join(", ")} are the specific ones)`,
