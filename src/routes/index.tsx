@@ -6,6 +6,7 @@ import { McatInputsFetcher } from "@/components/McatInputsFetcher";
 import {
   SOURCE_LABEL,
   describeKeywordTable,
+  capRows,
   fileToRows,
   flattenListing,
   heuristicFieldMap,
@@ -332,6 +333,8 @@ function toCsv(result: PipelineRun["result"]) {
     "listing_fill_pct",
     "needs_new_isq",
     "isq_note",
+    "inputs_used",
+    "inputs_not_found",
   ];
   const rows = filters.map((f) =>
     [
@@ -350,6 +353,11 @@ function toCsv(result: PipelineRun["result"]) {
       f.listing_fill_pct,
       f.needs_new_isq,
       f.isq_note,
+      (f.inputs ?? [])
+        .filter((i) => i.status === "used")
+        .map((i) => i.name)
+        .join(" | "),
+      (result.inputs_not_found ?? []).join(" | "),
     ]
       .map(esc)
       .join(","),
@@ -535,6 +543,29 @@ function Index() {
     [deferredInputs],
   );
   const splitting = separateMcats && mcatSlices.length > 1;
+  // A file of one MCAT isn't split, but inputs 3 and 4 can still be fetched for it.
+  const onlyMcat = useMemo(
+    () => (mcatSlices.length ? null : mcatIdentity(deferredInputs.listingRows, "")),
+    [mcatSlices.length, deferredInputs.listingRows],
+  );
+  const fetchableMcats = (
+    mcatSlices.length
+      ? mcatSlices.map((s) => s.inputs.mcat)
+      : onlyMcat
+        ? [{ ...onlyMcat, listings: deferredInputs.listingRows.length }]
+        : []
+  ).flatMap((m) =>
+    m?.id
+      ? [
+          {
+            id: m.id,
+            name: m.name ?? m.id,
+            listings: m.listings ?? 0,
+            ...(m.pmcat ? { pmcat: m.pmcat.name } : {}),
+          },
+        ]
+      : [],
+  );
   // Per MCAT, the keywords picked for it from the common files, and the cost of the whole run. Worked out
   // one MCAT at a time in the background so a big product file doesn't freeze the page.
   const mcatPlan = useMcatPlan(
@@ -669,6 +700,30 @@ function Index() {
     } catch (err) {
       setRows(null);
       setStatus({ kind: "error", message: (err as Error).message });
+    }
+  }
+
+  /** Input 5 takes several files at once (one per MCAT, say); their listings are read as one file. */
+  async function loadProductFiles(files: File[]) {
+    if (files.length === 1) return loadFile(files[0]!, setProductsFile, setProductsStatus);
+    setProductsStatus({ kind: "busy", message: `Reading ${files.length} files…` });
+    let reading = "";
+    try {
+      const all: Row[] = [];
+      for (const file of files) {
+        reading = file.name;
+        for (const row of await fileToRows(file)) all.push(row);
+      }
+      const rows = capRows(all);
+      if (!rows.length) throw new Error("No rows found in these files.");
+      setProductsFile(rows);
+      setProductsStatus({
+        kind: "ok",
+        message: `Loaded ${rows.length.toLocaleString()} rows from ${files.length} files`,
+      });
+    } catch (err) {
+      setProductsFile(null);
+      setProductsStatus({ kind: "error", message: `${reading}: ${(err as Error).message}` });
     }
   }
 
@@ -1743,34 +1798,22 @@ function Index() {
             setProductsStatus(null);
           }}
           onFile={(f) => loadFile(f, setProductsFile, setProductsStatus)}
+          onFiles={loadProductFiles}
           status={productsStatus}
           detail={productsDetail}
           className="md:col-span-2"
         />
       </div>
 
-      {mcatSlices.length > 1 ? (
-        <McatInputsFetcher
-          mcats={mcatSlices.flatMap(({ inputs: { mcat } }) =>
-            mcat?.id
-              ? [
-                  {
-                    id: mcat.id,
-                    name: mcat.name,
-                    listings: mcat.listings,
-                    ...(mcat.pmcat ? { pmcat: mcat.pmcat.name } : {}),
-                  },
-                ]
-              : [],
-          )}
-          subcatId={mcatSlices[0]?.inputs.mcat?.subcat?.id}
-          hasInputs={Boolean(contextText.trim() || specsText.trim())}
-          onFetched={(context, specs) => {
-            setContextText(context);
-            setSpecsText(specs);
-          }}
-        />
-      ) : null}
+      <McatInputsFetcher
+        mcats={fetchableMcats}
+        subcatId={mcatSlices[0]?.inputs.mcat?.subcat?.id ?? onlyMcat?.subcat?.id}
+        hasInputs={Boolean(contextText.trim() || specsText.trim())}
+        onFetched={(context, specs) => {
+          setContextText(context);
+          setSpecsText(specs);
+        }}
+      />
 
       {mcatSlices.length > 1 ? (
         <McatPlan

@@ -8,6 +8,8 @@
  *       PMCAT Prefabricated Buildings
  *   - JSON with MCATs (`[{mcat_id, mcat_name, pmcat, listings}]` or `{mcats: [...]}`), such as the app's
  *     "ISQs + confidence" export or a file these scripts wrote;
+ *   - the top-28 product files: one MCAT's (`{mcatid, mcatname, products}`) or a subcategory's
+ *     (`{products: [{mcatid, mcatname}]}`);
  *   - one id per line, or in the first column of a CSV.
  */
 import { readFileSync } from "node:fs";
@@ -26,17 +28,25 @@ function fromJson(text: string): Wanted[] | null {
   } catch {
     return null;
   }
-  const mcats = (data as { mcats?: unknown } | null)?.mcats;
-  const items: unknown[] = Array.isArray(data) ? data : Array.isArray(mcats) ? mcats : [];
+  const root = data as { mcats?: unknown; mcatid?: unknown; products?: unknown } | null;
+  const items: unknown[] = Array.isArray(data)
+    ? data
+    : Array.isArray(root?.mcats)
+      ? root.mcats
+      : root?.mcatid
+        ? [root]
+        : Array.isArray(root?.products)
+          ? root.products
+          : [];
   const found: Wanted[] = [];
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     const m = item as Record<string, unknown>;
-    const id = String(m["mcat_id"] ?? "").trim();
+    const id = String(m["mcat_id"] ?? m["mcatid"] ?? "").trim();
     if (!/^\d+$/.test(id)) continue;
     const entry: Wanted = { id };
-    if (typeof m["mcat_name"] === "string" && m["mcat_name"].trim())
-      entry.name = m["mcat_name"].trim();
+    const name = m["mcat_name"] ?? m["mcatname"];
+    if (typeof name === "string" && name.trim()) entry.name = name.trim();
     const pmcat = m["pmcat"];
     const pmcatName =
       typeof pmcat === "string" ? pmcat : (pmcat as { name?: unknown } | null)?.name;

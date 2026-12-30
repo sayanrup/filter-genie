@@ -160,7 +160,10 @@ export function McatInputsFetcher({
       const e = byId.get(m.id) ?? {};
       if (e.audit)
         result.context.push({
-          head: head(m, e.audit["mcat_name"]),
+          head: {
+            ...head(m, e.audit["mcat_name"]),
+            brand_categories: e.audit["brand_categories"] ?? [],
+          },
           isq: (e.audit["buyer_attracting_seller_specs"] as Json[] | undefined) ?? [],
         });
       if (e.isqs) result.specs.push({ head: head(m), isqs: e.isqs });
@@ -196,7 +199,7 @@ export function McatInputsFetcher({
         >
           {busy
             ? `Fetching… ${done}/${mcats.length}`
-            : `Fetch inputs 3 & 4 for ${mcats.length} MCATs`}
+            : `Fetch inputs 3 & 4 for ${mcats.length} MCAT${mcats.length === 1 ? "" : "s"}`}
         </button>
         {busy ? (
           <button type="button" onClick={() => (stop.current = true)} className={button}>

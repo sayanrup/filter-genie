@@ -1,5 +1,7 @@
-import type { DimensionStats } from "./data";
+import type { DimensionStats, KeywordSource } from "./data";
 import type { Evidence, FilterRow } from "./filter-gen";
+import type { InputKey } from "./input-usage";
+import { inNumberOrder } from "./quantity";
 
 export type ValueLevel = "High" | "Medium" | "Low";
 
@@ -18,13 +20,28 @@ export interface ValueConfidence {
   /** % of the linked keyword dimension's demand this value holds (null: not in the keywords). */
   demand_pct?: number | null;
   /**
+   * The same share in each keyword file (search-share.ts), with its demand: Google clicks, internal page views.
+   * `demand_pct` is the higher one. A file with no search for the value is left out.
+   */
+  keyword_shares?: Partial<Record<KeywordSource, { share: number; demand: number }>>;
+  /** How many keyword searches that share stands for. Brand values only (search-brands.ts). */
+  searches?: number;
+  /**
    * Where the value came from (skill 15): the filter's own values ("data"), a listing value added because the
    * ISQ was thin ("listing"), the category document ("doc"), or the live ISQ in input 4 ("live"), which a text
-   * ISQ mixing figures with words takes its values from. Absent on results from before that step.
+   * ISQ mixing figures with words takes its values from. A brand category of the search cloud is "search". Absent on results from before that step.
    */
-  source?: "data" | "listing" | "doc" | "live";
+  source?: "data" | "listing" | "doc" | "live" | "search";
   /** The category document lists this value, which raised its level by one. */
   lifted?: boolean;
+  /** Checked against the category document (skill 15): true when it lists this value. */
+  in_doc?: boolean;
+  /** A size counted on products by its length and width, where one side gives no height (holdsSize). */
+  by_size?: boolean;
+  /** Its level was set by hand (value-overrides.ts), not by the rules. */
+  set_by_hand?: boolean;
+  /** The inputs this value came from (input-usage.ts); empty when only the model suggested it. */
+  inputs?: InputKey[];
 }
 
 /**
@@ -35,15 +52,19 @@ export function confidenceOf(
   filter: FilterRow,
   evidence: Pick<Evidence, "aggregation" | "listing">,
 ): ValueConfidence[] | null {
-  return filter.value_confidence ?? valueConfidence(filter, evidence);
+  if (filter.value_confidence) return filter.value_confidence;
+  const vc = valueConfidence(filter, evidence);
+  return vc && evidence.listing?.count ? vc.map(lowIfUnlisted) : vc;
 }
 
 /** "House (High), Toilet (Medium)": values with their confidence, for exports. */
 export function valuesWithConfidence(filter: FilterRow): string[] {
   const byValue = new Map((filter.value_confidence ?? []).map((v) => [v.value, v.level]));
-  return rankValues(filter.values ?? [], filter.value_confidence).map((v) =>
-    byValue.has(v) ? `${v} (${byValue.get(v)})` : v,
-  );
+  // The Brand list has an order of its own: the search cloud's brands first, whatever their level.
+  const ordered = filter.brand_list
+    ? (filter.values ?? [])
+    : numbersInOrder(rankValues(filter.values ?? [], filter.value_confidence));
+  return ordered.map((v) => (byValue.has(v) ? `${v} (${byValue.get(v)})` : v));
 }
 
 /** Reverse of valuesWithConfidence(): "House (High)" → value "House", level "High". */
@@ -64,7 +85,10 @@ export const MEDIUM_AT = 5;
  */
 export const HIGH_MIN_LISTINGS = 3;
 
-export const VALUE_CONFIDENCE_RULE = `Value confidence: High = the value holds ≥ ${HIGH_AT}% of the keyword demand, or of the listings that fill this spec (on at least ${HIGH_MIN_LISTINGS} listings) · Medium = ≥ ${MEDIUM_AT}% · Low = less than that, or not seen in your data (suggested by the model).`;
+/** An ISQ, Brand too, shows at most this many values (topValues). */
+export const MAX_SHOWN_VALUES = 6;
+
+export const VALUE_CONFIDENCE_RULE = `Value confidence: High = the value holds ≥ ${HIGH_AT}% of the keyword demand, or of the listings that fill this spec (on at least ${HIGH_MIN_LISTINGS} listings) · Medium = ≥ ${MEDIUM_AT}% · Low = less than that, or not seen in your data (suggested by the model) · always Low when no product has it (0% fill rate). Shown: the top ${MAX_SHOWN_VALUES}, High first, then Medium, each by fill rate, then by keyword share. Numbers are then listed from smallest to largest.`;
 
 // Letters and digits of any script.
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -205,6 +229,88 @@ export function withData(s: ValueConfidence): ValueConfidence {
 }
 
 const LEVEL_RANK: Record<ValueLevel, number> = { High: 0, Medium: 1, Low: 2 };
+
+export const ON_NO_PRODUCT = "on no product (0% fill rate), so Low";
+
+/** A value on none of the products is Low, whatever its keyword demand or the lists that name it. */
+function lowIfUnlisted(v: ValueConfidence): ValueConfidence {
+  if (v.level === "Low" || (v.listings ?? 0) > 0 || (v.fill_pct ?? 0) > 0) return v;
+  return { ...v, level: "Low", why: [v.why, ON_NO_PRODUCT].filter(Boolean).join(" · ") };
+}
+
+/**
+ * The listings of an ISQ's product spec that carry a value: how many, and their share (%) of those that fill it.
+ * `size`: the value is a size, compared on length and width where one side gives no height (holdsSize).
+ */
+export type CountOnProducts = (
+  f: FilterRow,
+  value: string,
+) => { listings: number; fill_pct: number; spec: string; size?: boolean } | null;
+
+/**
+ * A value no product has word for word may be on one in another unit or a fuller name: counted there, if so. A size is
+ * counted again even when some products have it word for word, and gets the level its products give it, never a lower one.
+ */
+function counted(v: ValueConfidence, f: FilterRow, count: CountOnProducts): ValueConfidence {
+  const had = v.listings ?? 0;
+  const on = count(f, v.value);
+  if (!on || (on.size ? on.listings <= had : had > 0)) return v;
+  if (on.size) {
+    const now = levelFor(v.demand_pct ?? null, on.fill_pct, on.listings);
+    // What was said about its products before, or their absence, no longer holds.
+    const said = v.why
+      .split(" · ")
+      .filter((t) => !/^Not seen in|of the listings that fill |^on no product/.test(t));
+    return {
+      ...v,
+      level: LEVEL_RANK[now] < LEVEL_RANK[v.level] ? now : v.level,
+      listings: on.listings,
+      fill_pct: on.fill_pct,
+      by_size: true,
+      why: [
+        ...said,
+        `${on.fill_pct}% of the listings that fill ${on.spec} (${on.listings}), by length and width where no height is given`,
+      ].join(" · "),
+    };
+  }
+  const why = `${on.fill_pct}% of the listings that fill ${on.spec} (${on.listings}), in another unit or a fuller name`;
+  const said = v.why === "Not seen in the keyword or listing data" ? "" : v.why;
+  return {
+    ...v,
+    listings: on.listings,
+    fill_pct: on.fill_pct,
+    why: [said, why].filter(Boolean).join(" · "),
+  };
+}
+
+/**
+ * Applies that to every ISQ of an MCAT, Brand too, in place. Only for an MCAT with products: without them the fill
+ * rate is unknown, not zero. It changes levels and removes no value. A list that was in order of level is put in order
+ * again; one with an order of its own (sizes, the live ISQ's) keeps it.
+ */
+export function lowerUnlisted(
+  filters: FilterRow[],
+  products: number,
+  count: CountOnProducts = () => null,
+): void {
+  if (!products) return;
+  for (const f of filters) {
+    if (!f.value_confidence) continue;
+    const rank = (vc: ValueConfidence[]) => {
+      const by = new Map(vc.map((v) => [v.value, LEVEL_RANK[v.level]]));
+      return (value: string) => by.get(value) ?? 3;
+    };
+    const was = rank(f.value_confidence);
+    const lowered = f.value_confidence.map((v) => lowIfUnlisted(counted(v, f, count)));
+    const now = rank(lowered);
+    const again = (values: string[]) =>
+      !f.brand_list && !f.unit && values.every((v, i) => !i || was(values[i - 1]!) <= was(v))
+        ? [...values].sort((a, b) => now(a) - now(b))
+        : values;
+    f.value_confidence = lowered;
+    f.values = again(f.values);
+  }
+}
 const isOther = (v: string) => /^other\b/i.test(v.trim());
 
 /**
@@ -229,4 +335,26 @@ export function rankValues(values: string[], vc: ValueConfidence[] | null | unde
         a.k.group - b.k.group || b.k.fill - a.k.fill || b.k.demand - a.k.demand || a.i - b.i,
     )
     .map((x) => x.v);
+}
+
+/** Values with numbers from smallest to largest, then the rest (inNumberOrder); as given when no two compare. */
+export const numbersInOrder = (values: string[]): string[] => inNumberOrder(values) ?? values;
+
+/**
+ * The values an ISQ shows, at most MAX_SHOWN_VALUES: the High ones first, then the Medium ones, each level by fill
+ * rate and, where that is the same, by keyword share (rankValues). A Low value takes a place that is left only when
+ * the select step had picked it: the other Low ones are one seller's wording. The values picked that way are then
+ * listed from smallest to largest when they are numbers, whatever their level; Brand is never sorted.
+ */
+export function topValues(
+  f: Pick<FilterRow, "values" | "selected_values" | "brand_list">,
+  vc: ValueConfidence[] | null | undefined,
+): string[] {
+  const level = new Map((vc ?? []).map((v) => [v.value, v.level]));
+  const picked = f.selected_values && new Set(f.selected_values);
+  const open = (f.values ?? []).filter(
+    (v) => !picked || picked.has(v) || level.get(v) === "High" || level.get(v) === "Medium",
+  );
+  const top = rankValues(open, vc).slice(0, MAX_SHOWN_VALUES);
+  return f.brand_list ? top : numbersInOrder(top);
 }

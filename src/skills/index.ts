@@ -20,6 +20,9 @@ import s13 from "./13-mcat-labelling.md?raw";
 import s14 from "./14-numeric-ranges.md?raw";
 import s15 from "./15-select-isqs.md?raw";
 import s16 from "./16-same-value.md?raw";
+import s17 from "./17-number-check.md?raw";
+import s18 from "./18-value-lists.md?raw";
+import s19 from "./19-word-values.md?raw";
 
 export interface SkillDoc {
   id: string;
@@ -62,11 +65,15 @@ export const SKILLS = {
   numericRanges: doc("numericRanges", "14-numeric-ranges.md", s14),
   selectIsqs: doc("selectIsqs", "15-select-isqs.md", s15),
   sameValue: doc("sameValue", "16-same-value.md", s16),
+  numberCheck: doc("numberCheck", "17-number-check.md", s17),
+  valueLists: doc("valueLists", "18-value-lists.md", s18),
+  wordValues: doc("wordValues", "19-word-values.md", s19),
 } satisfies Record<string, SkillDoc>;
 
 export type SkillId = keyof typeof SKILLS;
 
-export type StageId = "label" | "fields" | "design" | "ranges" | "spelling" | "select";
+export type StageId =
+  "label" | "fields" | "design" | "ranges" | "spelling" | "lists" | "numbers" | "words" | "select";
 
 /** Which skill docs make up each stage's system prompt, in order (base.md is always first). */
 export const STAGES: Record<StageId, { title: string; skills: SkillId[] }> = {
@@ -87,6 +94,9 @@ export const STAGES: Record<StageId, { title: string; skills: SkillId[] }> = {
   },
   ranges: { title: "Numeric ranges — lower and upper bounds", skills: ["numericRanges"] },
   spelling: { title: "Look-alike values — which are misspellings", skills: ["sameValue"] },
+  lists: { title: "Numeric ISQs — write their value lists", skills: ["valueLists"] },
+  numbers: { title: "Numeric values — which make no sense", skills: ["numberCheck"] },
+  words: { title: "Word values — one choice each", skills: ["wordValues"] },
   select: { title: "Category document — pair ISQs and values", skills: ["selectIsqs"] },
 };
 

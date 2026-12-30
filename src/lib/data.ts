@@ -110,9 +110,15 @@ function idName(v: unknown): { id: string; name: string } | null {
   return id || name ? { id, name } : null;
 }
 
-/** `{prefix}_id` and `{prefix}_name` as two flat fields ("mcat_id": "161287", "mcat_name": "Candy Making Machine"). */
+/**
+ * `{prefix}_id` and `{prefix}_name` as two flat fields ("mcat_id": "161287", "mcat_name": "Candy Making Machine"),
+ * with or without the underscore ("mcatid", "mcatname", as the top-28 product files write them).
+ */
 function flatIdName(rec: Record<string, unknown>, prefix: string) {
-  return idName({ id: rec[`${prefix}_id`], name: rec[`${prefix}_name`] });
+  return idName({
+    id: rec[`${prefix}_id`] ?? rec[`${prefix}id`],
+    name: rec[`${prefix}_name`] ?? rec[`${prefix}name`],
+  });
 }
 
 const WRAPPER_LIST_KEYS = ["products", "items", "listings", "records", "data", "results", "rows"];
@@ -146,8 +152,10 @@ function unwrapMcatList(list: unknown[], root: Record<string, unknown> | null): 
     if (mcat.id) tag["_mcat_id"] = mcat.id;
     if (pmcat?.name) tag["_pmcat"] = pmcat.name;
     if (pmcat?.id) tag["_pmcat_id"] = pmcat.id;
-    if (subcat?.id) tag["_subcat_id"] = subcat.id;
-    if (subcat?.name) tag["_subcat"] = subcat.name;
+    // A file of one MCAT names the subcategory on the wrapper itself.
+    const sub = flatIdName(rec, "subcat") ?? subcat;
+    if (sub?.id) tag["_subcat_id"] = sub.id;
+    if (sub?.name) tag["_subcat"] = sub.name;
     for (const p of rec[listKey] as unknown[]) {
       if (!p || typeof p !== "object" || Array.isArray(p)) continue;
       const row: Row = { ...tag, ...(p as Row) };
@@ -165,8 +173,21 @@ function jsonToRows(text: string): Row[] {
     parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
-  const items = (found ? unwrapMcatList(found, root) : null) ?? found ?? [parsed];
-  return items.map((it) => (it && typeof it === "object" ? (it as Row) : { query: String(it) }));
+  // The file itself can be one MCAT's wrapper: {"mcatid": "…", "mcatname": "…", "products": [...]}.
+  const items = (root ? unwrapMcatList([root], null) : null) ??
+    (found ? unwrapMcatList(found, root) : null) ??
+    found ?? [parsed];
+  // Products listed straight under a subcategory (no MCAT wrappers) still belong to it.
+  const subcat = root ? flatIdName(root, "subcat") : null;
+  const tag: Row = {
+    ...(subcat?.id ? { _subcat_id: subcat.id } : {}),
+    ...(subcat?.name ? { _subcat: subcat.name } : {}),
+  };
+  return items.map((it) => {
+    if (!it || typeof it !== "object") return { query: String(it) };
+    const row = it as Row;
+    return flatIdName(row, "mcat") ? { ...tag, ...row } : row;
+  });
 }
 
 /** Char-level delimited-text parser (quotes, escaped quotes, CRLF). */

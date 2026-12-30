@@ -65,7 +65,7 @@ Every input is optional. Drop a file or paste text into any of them.
 | 2   | Internal search keywords | Site-search report: keyword, pageviews, enquiries, calls, CTR                                    |
 | 3   | Category context         | Buyer/seller notes, or the **Seller & Buyer Spec Audit** JSON (MCATs with their ISQs and values) |
 | 4   | ISQ ranking              | The category manager's ranked specs, or **live ISQs** as JSON, used in their order               |
-| 5   | Product listings         | JSON / CSV / XLSX export; nested ISQ spec arrays are fine                                        |
+| 5   | Product listings         | JSON / CSV / XLSX export; nested ISQ spec arrays are fine; top-28 files, several picked at once   |
 
 **Inputs 3 and 4 can be fetched for you.** Once the product file (input 5) is loaded, **Fetch inputs 3 & 4**
 takes its MCAT ids, gets each MCAT's Spec Audit and live ISQs from the IndiaMART APIs, and fills both inputs.
@@ -286,6 +286,9 @@ system prompt for a step = base.md + the "## Prompt" section of each skill doc l
 | `14-numeric-ranges.md`             | Lower and upper bounds for numeric values                               | Range display in code (`ranges.ts`); its prompt isn't called by the current steps |
 | `15-select-isqs.md`                | Pairing ISQs with the category document; what is shown                  | Step 6                                                                            |
 | `16-same-value.md`                 | One option written twice: other word forms, misspellings                | Step 6, only when two values look alike                                           |
+| `18-value-lists.md`                | AI prompt that writes the value lists of numeric, door and temperature ISQs | Step 6, after the values are picked: one call per MCAT, a second when a rule is broken |
+| `19-word-values.md`                | AI prompt that joins word values that are one choice, splits "A and B", drops misfits | Step 6, last: one small call per MCAT |
+| `17-number-check.md`               | Numbers that make no sense for the product                             | Step 6, last, only when a shown ISQ holds numbers                                |
 
 Each skill doc has a short header (what the layer does and which code implements it), a
 `## What the code does` section for deterministic layers, and a `## Prompt` section: the **only** part sent

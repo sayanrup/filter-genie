@@ -6,7 +6,7 @@ values look alike.
 
 - **Layer:** code (all the rules and the check) + prompt (pair names with the category document)
 - **Used by:** the "Select ISQs" step, after the check step. At most one pairing call per MCAT, and only when
-  the MCAT has a category document and an ISQ that needs it (a measurement, or a thin one).
+  the MCAT has a category document and an ISQ that can be shown (Brand excepted, it has its own list).
 - **Code:** `src/lib/select-isqs.ts` → `selectIsqs()`, `checkSelection()`, `isqsNeedingDoc()`;
   `src/lib/quantity.ts` (measurements); `src/lib/category-doc.ts` (the document and the pairs);
   `src/lib/prompts.ts` → `buildDocMatchUser()`; `src/lib/filter-gen.ts` → the "select" step.
@@ -21,10 +21,28 @@ questions and the options under each. It comes in through **input 3**:
   sent to the model as context; it is used here only.
 - or the audit's markdown ("Load spec audit"), which the model still reads as context, as before.
 
-It is used for two things and nothing else: **thin ISQs** and **measurements**. It never decides which ISQs
-exist, their tier or their confidence.
+It is used for four things and nothing else: **moving a Tier 2 or Tier 3 ISQ to Tier 1** (below), **checking the
+values** of text ISQs, **thin ISQs** and **measurements**. It never decides which ISQs exist or their confidence.
+
+**Last word on numbers, doors and temperatures:** the lists these rules give for them are only the starting point. The
+model writes the list that is shown (skill 18), and code checks it.
 
 ## The rules, in the order they run
+
+**Tier 2 or Tier 3 to Tier 1** (`promoteBacked()`, before everything else)
+
+A **Tier 2** or **Tier 3** ISQ moves to **Tier 1** when at least **2** of its values (`MIN_BACKED`) are in **both** the spec audit
+(input 3, the ISQ paired with it) and the product JSON (input 5), **each on at least 2 products**
+(`MIN_BACKED_PRODUCTS`): a value on one product is one seller's wording.
+
+- The values must be different ones: `3 Phase` and `Three Phase` are one, and so are `Steel` and `Mild Steel`. Two
+  ranges that hold the same product value count once. A value's products are added over its spellings.
+- It is paired with the audit in code: a measurement by name or unit, the rest by the same name, else by the most
+  shared values. Tier 1 ISQs are paired first, then Tier 2, then Tier 3.
+- Price and Location never move. Live ISQs (input 4) are not a spec audit. With no spec audit or
+  no products for the MCAT, nothing moves.
+- It goes after the ISQs already in Tier 1, and none of those moves down, so Tier 1 can hold more than 4. Its
+  confidence stays; its rationale and the step's working name the values that moved it.
 
 **Values of each ISQ**
 
@@ -88,6 +106,11 @@ Thick or Thin`: `VAGUE`). A trailing `etc` is cut (`Gray etc` → `Gray`).
      one (`PUF`, not `Puff`).
 3. **Confidence per value** — the usual rule (skill 09): High ≥ 20% of the keyword demand or of the listings
    that fill the spec, Medium ≥ 5%, else Low.
+   **Checked against the category document** (`validate()`): every value of a text ISQ paired with a document ISQ
+   is looked up there. One it lists (also in a more general or more specific form: `Screw` for `rotary screw`) is
+   marked `in_doc: true`. One it doesn't list stays only when the data vouches for it: 5% of the keyword demand, or
+   2 listings (`MIN_VOUCH_LISTINGS`). The rest is one seller's wording (`Sailent Air Compressor` under Compressor
+   Type) and is left out. An ISQ the document doesn't have is not checked.
 4. **Thin ISQ** — one High value or none (`THIN_HIGH`). Only then:
    - listing values the keywords missed, when the data makes them High or Medium;
    - then the category document's paired ISQ: one of our Medium / Low values that it lists goes **up one
@@ -128,16 +151,21 @@ Processing Plant` under Milk Processing Plant and Machines, are left out;
    one (`Flavours` = `Flavors`); number words count (`Single Flavour` = `1 Flavor`; dual, double, twin = 2;
    triple = 3); a bare number counts when the name states the noun; a sum (`2+1 Flavour`) is kept as written.
 
-6. **Shown values:** only High and Medium. With **3 or more High** values, the Medium ones are not shown.
-   A **Tier 2** ISQ shows at most its **4 strongest** values (`MAX_TIER2_VALUES`; picked best first, then put
-   in display order). A value of **more than 6 words** (`MAX_VALUE_WORDS`; words in brackets not counted, so
+6. **Shown values:** the **top 6** (`topValues()`, `MAX_SHOWN_VALUES`), for every ISQ, Brand and Tier 2 too: the
+   **High** ones first, then the **Medium** ones, each level by **fill rate** and, where that is the same, by
+   **keyword share**. With more than 6 High, the same order decides which 6. A Low value only takes a place that is
+   left, when it was picked before it became Low (on no product). The rest stay in `values` ("+N more" in the table).
+   The picked values are then listed **from smallest to largest** by number (`inNumberOrder()` in `quantity.ts`):
+   numbers, ranges, "Up to" and "Above" values, sizes (by the first side, then the next), temperatures (by the first
+   figure as written), counts in words (`Single Door`, `Set of 6`, `G+1`) and codes with one prefix (`IP44`, `IP65`;
+   `R22`, `R134A`). Units that don't compare are kept apart, the largest group first. Values with no number follow in
+   the order above. This changes the order only, not which 6 are shown. Lists where no two values compare, and Brand,
+   keep the order above.
+   A value of **more than 6 words** (`MAX_VALUE_WORDS`; words in brackets not counted, so
    `0.5 inch (12 mm)` is 2) is a seller's sentence, not an option, and is dropped like junk, wherever it comes
    from (the data, listings, the live ISQ or the category document). The final check fails on either.
-   Values taken from a live ISQ keep the live order.
-   **Numeric values are listed smallest first**: a measurement by its numbers (`4 x 4 ft`, `4 x 6 ft`,
-   `10 x 10 ft`; a range by where it starts, `Up to …` first and `Above …` last), and text values that all
-   begin with a number (`2 Seater`, `10 Seater`; `1 BHK`, `2 BHK`) by that number. Other values are listed best
-   first (confidence, then fill rate, then keyword demand).
+   `values` itself keeps its own order: a live ISQ's, numbers smallest first (`4 x 4 ft`, `4 x 6 ft`; `1 BHK`,
+   `2 BHK`), or best first.
 
 **ISQs of the MCAT**
 
@@ -150,7 +178,7 @@ Processing Plant` under Milk Processing Plant and Machines, are left out;
     the final check fails on a shown ISQ with fewer than 2. Its values are its High and Medium ones; an ISQ with
     none of those shows the values it has (Low).
 11. **Every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High ISQ is shown** — there is no cap on how many.
-    When nothing needs the document, no pairing call is made (`isqsNeedingDoc()`).
+    When no ISQ can use the document, no pairing call is made (`isqsNeedingDoc()`).
 12. The spec importance ranking (input 4) is used **last**: only to choose between two otherwise equal ISQs.
 13. **An MCAT shows at least 3 ISQs** (`fillThin()`, `MIN_SHOWN_ISQS`). One that shows fewer — a few listings,
     where the model left everything in Tier 3 — is given more: the **live ISQs** (input 4) in their priority
@@ -165,8 +193,70 @@ Processing Plant` under Milk Processing Plant and Machines, are left out;
 Location). The "Shown" tag, the table's "N ISQs shown" count and the "Selected ISQs (.json)" download all use it,
 so a result saved under earlier rules reads the same way: every Tier 1 / Tier 2 High ISQ is in the download.
 
+**Brand categories** (`applyBrandCategories()`, after every rule above). The MCAT Search Cloud's **Searchable**
+table lists the categories a buyer can move to; those reached by `Apply Brand: X` are this category's brands. Input
+3 carries them as `brand_categories` (the fetch button and `fetch-mcat-context.ts` add them).
+
+- They go **first** in the Brand filter, in the table's order. Which are shown: the top 6, as for any ISQ (rule 6).
+- The brands **every other input** names follow (`otherBrands()`): the filter's own values, the keywords' and the
+  listings' Brand, the live ISQ's Brand (input 4) and the spec audit's. Strongest first.
+- Spellings of one brand are one value: case, punctuation, spaces, company words (`Ltd`, `India`, `Equipments`) and
+  the category's own words are ignored, and a long name one letter off a brand category's (`Gobblar`) is that brand. So is a longer or shorter form of its name (`Crompton Greaves` for `Crompton`).
+- One of those is **shown** when it is backed by 2 listings (and 5% of those that fill Brand), 5% of the keyword
+  demand, the live ISQ or the audit. The rest (one seller's word, little demand) stay in `values`, not shown. The level
+  below doesn't decide this.
+- Every brand's **level comes from how many inputs name it** (`brandLevel()`), a brand category's too; its place in the
+  list doesn't change it. This is for Brand only: every other ISQ's values keep the coverage rule of
+  `value-confidence.ts`.
+
+  | Level  | Rule                                                                                                                             |
+  | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
+  | High   | in the search cloud **and** the product JSON **and** the search keywords (Google or internal)                                    |
+  | Medium | in any two of: search cloud, product JSON, search keywords, live ISQ or spec audit; or 20% of the brand searches (on 10 or more) |
+  | Low    | in one of them only, or on no product (0% fill rate)                                                                             |
+
+  The fill rate shown is over all the brand fields together ("Brand", "Make", …).
+
+- With a brand category the Brand filter is shown whatever its tier (raised to Tier 1), and is made when there is none
+  and two or more brands to show. Without one, its tier decides, and none is made. The limits on how many values and
+  how strong don't apply to it.
+
+**On no product: Low** (`lowerUnlisted()` in `value-confidence.ts`, after the values are picked and checked). A value on
+none of the MCAT's products (0% fill rate) is **Low**, for every ISQ and for Brand, whatever its keyword demand, the
+category document, the live ISQ or the search cloud say. It changes the level only: the value is still shown.
+A value is on a product too when the seller wrote it in another unit (`4500 mm` for `4.5 m`), inside our range (`50 cum`
+in `30 - 84 m3/hr`) or as a kind of it (`Axial Piston` for `Piston`): `onProducts()` counts those first. With no
+products for the MCAT the fill rate is unknown, not zero, and the levels stay.
+A size is compared on length and width when only one side gives a height (`holdsSize()`): `20 x 10 x 8.5 ft` is on a
+product that says `20 x 10 ft`. It then gets the level its products and keywords give it, and never a lower one.
+Two different heights, or `10 x 20` and `20 x 10`, are not the same size.
+
+**Set by hand** (`VALUE_OVERRIDES` in `value-overrides.ts`, after the rule above, before the top 6 are picked). A level
+fixed for one value of one MCAT's ISQ wins over every rule: Air Compressor (1056), Tank Capacity, `300 L` is **High**.
+The value is marked `set_by_hand` and the table says so.
+
+**Inputs** (`markInputs()` in `src/lib/input-usage.ts`, last of all): every input is stored on the result with what it
+held for the MCAT, or that it was **not found** (`inputs`, `inputs_not_found`). Each ISQ lists every input as `used`,
+`not_used` or `not_found`, and each value the inputs it came from. The table and every export show them.
+
 **Measurements**: an exact value inside one of the ISQ's own ranges is that range (`1000 L` beside `500 - 1000 L`)
 and is left out; the range already counts it.
+
+**Temperatures** (an ISQ named Temperature or Temp, but not Colour Temperature, Temperature Control or Duty):
+`parseTemperature()` reads every spelling as one value, coldest first: `-40 Degree C`, `−40C`, `-40` → `-40 °C`;
+`-18C TO -22 deg`, `-18 ~ -22` → `-22 to -18 °C`; `Less than -18`, `-18 and below` → `Below -18 °C`; `Up to -20` →
+`-20 °C`. **Values come only from the live ISQ (input 4) or, when it has none, the category document (input 3),
+never from the products** (`temperaturesFromLists()`); the products only say how common each one is. With
+temperatures in neither, the ISQ isn't shown. An exact temperature stays beside a range that holds it. A lone warm value among cold ones (`40 C` on a freezer) goes. The
+spelling step (skill 16) leaves these ISQs alone.
+
+**One unit spelling in every numeric ISQ** (`unitSpelling()`): `550 Watt` = `550 W`, `10Kw` = `10 kW`, `12V/24V` =
+`12/24 V`, `kg/24 hrs` = `kg/day`, `IP 67` = `IP67`, `G Plus 1` = `G+1`; `Wp` is `W` when the ISQ also has watts. Equal
+amounts are one value (`1000 mm` = `1 m`), and beside kV or kW values, whole thousands of V or W are written in those.
+
+**Numbers that don't belong** (`sortOutNumbers()`): a count of something else (`36 Tray` under Number of Baskets), a
+lone other quantity (`60 Ah` among amperes), and overlaps (`200 - 300 L` beside `200 L` and `340 L`; `10 - 25 kW` beside
+`10 - 50 kW`): the kind the list has more of stays. "Above 1000 L" beside `1000 L` is no overlap.
 
 **The check** (`checkSelection()`): every rule above is verified again on the finished result — tiers, price
 and location, High / Medium only, the 3-High rule, 2 values per ISQ, one unit and kind per measurement, no

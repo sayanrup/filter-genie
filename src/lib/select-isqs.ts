@@ -1,5 +1,5 @@
 import type { Evidence, FilterRow } from "./filter-gen";
-import type { DocMcat, DocPair } from "./category-doc";
+import { parseDocPairs, type DocMcat, type DocPair } from "./category-doc";
 import {
   axisOf,
   conform,
@@ -9,6 +9,16 @@ import {
   dominantShape,
   figuresIn,
   formatQuantity,
+  inNumberOrder,
+  isTemperatureName,
+  parseTemperature,
+  plainAmount,
+  readQuantity,
+  unitSpelling,
+  amountKey,
+  CELSIUS,
+  holdsAmount,
+  holdsSize,
   isSpatial,
   KIND_PLURAL,
   kindName,
@@ -21,7 +31,18 @@ import {
   type QuantityShape,
 } from "./quantity";
 import { respell, type Respellings, variantKey } from "./same-value";
-import { levelFor, type ValueConfidence, type ValueLevel } from "./value-confidence";
+import { applyBrandCategories, BRAND_ISQ, type BrandCategory, otherBrands } from "./search-brands";
+import {
+  type CountOnProducts,
+  levelFor,
+  lowerUnlisted,
+  MAX_SHOWN_VALUES,
+  MEDIUM_AT,
+  topValues,
+  type ValueConfidence,
+  type ValueLevel,
+} from "./value-confidence";
+import { applyOverrides } from "./value-overrides";
 
 /*
  * Skill 15 · which ISQs and which of their values are finally shown. Runs after the check step, all in code
@@ -38,10 +59,11 @@ import { levelFor, type ValueConfidence, type ValueLevel } from "./value-confide
  *            3. thin ISQ (one High value or none): listing values the keywords missed, then the category
  *               document: a Medium / Low value of ours that it lists goes up a level, and up to 3 of its own
  *               values are added (at the level the data gives them, Medium at the least)
- *            4. only High and Medium values are shown; with 3 or more High, only the High ones; a Tier 2 ISQ
- *               shows its 4 strongest at most; a value of more than 6 words (brackets not counted) is a
- *               seller's sentence and never kept. Numeric values are listed smallest first, the rest best first
- *   ISQs     5. Tier 1 at any confidence, Tier 2 only when High; never Tier 3, Price or Location
+ *            4. the top 6 values are shown (topValues): High first, then Medium, each by fill rate, then by keyword
+ *               share, then numbers from smallest to largest; a value of more than 6 words (brackets not counted) is a seller's sentence and never kept
+ *   ISQs     0. first of all: a Tier 2 or Tier 3 ISQ with at least 2 values that are both in the spec audit and on
+ *               2 products or more each moves to Tier 1 (promoteBacked)
+ *            5. Tier 1 at any confidence, Tier 2 only when High; never Tier 3, Price or Location
  *            6. the tier decides, but an ISQ with 0 or 1 values to show is not shown; two ISQs for one attribute
  *               are both shown
  *            7. every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one is shown; no cap on how many
@@ -53,18 +75,20 @@ export const THIN_HIGH = 1;
 /** A thin ISQ is topped up to this many High / Medium values, with at most MAX_ADDED new ones. */
 export const THIN_TARGET = 4;
 export const MAX_ADDED = 3;
-/** With this many High values, the Medium ones are not shown. */
-export const HIGH_ONLY_AT = 3;
+/** A value the category document doesn't list needs this many listings (or Medium keyword demand) to stay. */
+export const MIN_VOUCH_LISTINGS = 2;
 /** A measurement ISQ with fewer good values than this takes the category document's instead. */
 export const MIN_GOOD_MEASURES = 3;
 /** An ISQ needs this many values to be shown at all. */
 export const MIN_VALUES = 2;
+/** A Tier 2 or 3 ISQ moves to Tier 1 with this many values in the spec audit and on products (promoteBacked)… */
+export const MIN_BACKED = 2;
+/** …each on this many products: on one, it is one seller's wording. */
+export const MIN_BACKED_PRODUCTS = 2;
 /** Values taken from a category document that lists more than this are cut to it (fewest). */
 export const MAX_DOC_VALUES = 12;
 /** A value longer than this many words is a seller's sentence, not an option ("Truck and Trailer Roof Sealing…"). */
 export const MAX_VALUE_WORDS = 6;
-/** A Tier 2 ISQ shows at most this many values: its strongest ones. */
-export const MAX_TIER2_VALUES = 4;
 
 // Whole words only: "Capacity" and "Electricity" are not places.
 export const PRICE_NAME = /\b(price|budget|cost)\b/i;
@@ -74,6 +98,8 @@ export const isExcludedIsq = (name: string) => PRICE_NAME.test(name) || PLACE_NA
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 const isOther = (v: string) => /^other\b/i.test(v.trim());
+/** "0 Birds": no option at all. */
+const ZERO = /^0+(\.0+)?( [a-z]+)?$/i;
 /** Not a value a buyer could pick: catch-alls and "ask us" answers sellers type into a spec. */
 const JUNK =
   /^(others?|all( types?)?|any( types?)?|etc\.?|n\.?a\.?|n\/a|none|nil|not applicable|various|multiple|custom(i[sz]ed?)?|customer|costomer|as ?(per|par)\b.*|on (request|demand)|available|text)$/i;
@@ -88,7 +114,11 @@ const wordCount = (v: string) =>
     .filter(Boolean).length;
 const tooLong = (v: string) => wordCount(v) > MAX_VALUE_WORDS;
 const isJunk = (v: string) =>
-  isOther(v) || JUNK.test(v.trim().replace(/\s+/g, " ")) || VAGUE.test(v.trim()) || tooLong(v);
+  isOther(v) ||
+  JUNK.test(v.trim().replace(/\s+/g, " ")) ||
+  ZERO.test(v.trim()) ||
+  VAGUE.test(v.trim()) ||
+  tooLong(v);
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const LEVEL_RANK: Record<ValueLevel, number> = { High: 0, Medium: 1, Low: 2 };
 const lift = (l: ValueLevel): ValueLevel => (l === "Low" ? "Medium" : "High");
@@ -268,6 +298,24 @@ interface Sources {
   spec: string | null;
 }
 
+/**
+ * How this ISQ's values write their units (unitSpelling). Sellers' "m²" and "m³" arrive as "m": under an Area "2 m" is
+ * 2 sq m, and beside values in m³ "100 m/day" is 100 m³/day.
+ */
+function unitWriter(name: string, labels: string[]): (label: string) => string {
+  if (isTemperatureName(name)) return (label) => label;
+  const cubic = labels.some((l) => /\d (lakh )?m³/.test(unitSpelling(l)));
+  const area = measureKind(name) === "area";
+  // A solar panel's "550 Wp" is its "550 W": one of the two when an ISQ has both.
+  const watts =
+    measureKind(name) === "power" || labels.some((l) => /\d k?W$/.test(unitSpelling(l)));
+  return (label) => {
+    const t = watts ? unitSpelling(label).replace(/(\d k?W)p$/, "$1") : unitSpelling(label);
+    if (cubic) return t.replace(/((?:\d|lakh) )m(?=$|\/)/, "$1m³");
+    return area ? t.replace(/^([\d. -]+ )m$/, "$1sq m") : t;
+  };
+}
+
 function sourcesOf(
   f: FilterRow,
   ev: Pick<Evidence, "aggregation" | "listing">,
@@ -280,13 +328,18 @@ function sourcesOf(
     ? ev.listing?.fields.find((x) => norm(x.key) === norm(f.linked_listing_spec!))
     : undefined;
   const raws: Sources["raws"] = [];
+  const write = unitWriter(f.name, [
+    ...f.values,
+    ...(dim?.values ?? []).map((v) => v.value),
+    ...(spec?.all ?? spec?.top ?? []).map(([v]) => v),
+  ]);
   for (const v of dim?.values ?? []) {
     const demand: Record<string, number> = {};
     for (const [src, b] of Object.entries(v.bySource)) if (b) demand[src] = b.share;
-    raws.push({ label: respell(v.value, spelling), demand, listings: 0 });
+    raws.push({ label: write(respell(v.value, spelling)), demand, listings: 0 });
   }
   for (const [label, n] of spec?.all ?? spec?.top ?? [])
-    raws.push({ label: respell(label, spelling), demand: {}, listings: n });
+    raws.push({ label: write(respell(label, spelling)), demand: {}, listings: n });
   return { raws, filled: spec?.filled ?? 0, dim: dim?.name ?? null, spec: spec?.key ?? null };
 }
 
@@ -367,6 +420,8 @@ interface Work {
   usedDoc: boolean;
   /** A measurement whose values were taken from the category document: nothing else is added to them. */
   fromDoc: boolean;
+  /** Values the category document didn't vouch for (validate): not added back from the listings. */
+  rejected: Set<string>;
   /** The live ISQ (input 4) whose values this text ISQ took because its own mixed figures with words. */
   fromLive: string | null;
   /** A count ISQ ("Number of Trays"): its values are compared by number, so "10", "10 Tray", "10 trays" are one. */
@@ -464,6 +519,9 @@ function buildWork(
   const base = f.values.map((v) => v.trim()).filter((v) => v && !isJunk(v));
   // "MS" and "Mild Steel (MS)" are one value when this ISQ's own values say so.
   const shorts = shortForms([...base, ...src.raws.map((r) => r.label)]);
+  const write = unitWriter(f.name, [...base, ...src.raws.map((r) => r.label)]);
+  const read = (label: string) =>
+    measureKind(f.name) === "temperature" ? parseTemperature(label) : parseQuantity(write(label));
   const w: Work = {
     f,
     eligible: isEligible(f),
@@ -472,14 +530,16 @@ function buildWork(
     docShaped: false,
     src,
     groups: new Map(),
-    keyOf: (label) => valueKey(label, shorts) || null,
-    labelOf: tidy,
+    // An amount is one value in any of its units: "1000 mm" and "1 m", "550 Watt" and "550 W".
+    keyOf: (label) => amountKey(write(label)) ?? (valueKey(write(label), shorts) || null),
+    labelOf: (label) => write(tidy(label)),
     fit: null,
     items: [],
     pair,
     mergedInto: null,
     usedDoc: false,
     fromDoc: false,
+    rejected: new Set(),
     fromLive: null,
     count: null,
     unitShown: null,
@@ -491,8 +551,8 @@ function buildWork(
   // in one unit outside the table ("125 cc", "10 kVA"): what the labelling model wrote for its keyword dimension,
   // or most of its own values. A count ISQ ("Number of Trays", "4 Trays") stays a count.
   let measure = measureKind(f.name);
-  const parsed = base.map((v) => parseQuantity(v));
-  const fig = figureUnit(src, base);
+  const parsed = base.map(read);
+  const fig = measure === "temperature" ? null : figureUnit(src, base.map(write));
   if (fig) {
     const fits = parsed.filter((q) => q && countsFor(q, measure ?? "size")).length;
     const counting = !measure && countOf(f.name, [...base, ...src.raws.map((r) => r.label)]);
@@ -502,7 +562,7 @@ function buildWork(
   w.unitShown = fig?.spelled ?? null;
   const quantities = (labels: string[], weight: (label: string) => number) =>
     labels.flatMap((label) => {
-      const q = parseQuantity(label);
+      const q = read(label);
       return q ? [{ q, weight: weight(label) }] : [];
     });
   let docShape =
@@ -515,11 +575,13 @@ function buildWork(
   // A figure takes the document's values only in its own unit: a document in another unit says nothing of it.
   if (measure === "figure" && docShape && docShape.unit !== fig?.unit) docShape = null;
   const counted = parsed.filter((q) => q && countsFor(q, measure ?? "size")).length;
+  // Temperatures come from the live ISQ or the document only: temperaturesFromLists.
+  if (measure === "temperature") docShape = null;
   // The category document's ISQ makes an area, length or size a measurement whatever our own values look like.
   // A machine figure needs at least one number of its own too, so "Output" holding "Single", "Dual" stays text.
   const docMakesIt = Boolean(docShape) && (isSpatial(measure ?? "size") || counted > 0);
   if (measure && (docMakesIt || (base.length && counted / base.length >= 0.3))) {
-    if (pair && !docShape) {
+    if (pair && !docShape && measure !== "temperature") {
       w.notes.push(
         `"${f.name}": the category document's "${pair.isq.name}" doesn't hold ${MEASURE_PLURAL[measure]}, so it wasn't used.`,
       );
@@ -548,7 +610,7 @@ function buildWork(
       w.docShaped = Boolean(docShape);
       const axis = axisOf(f.name);
       const fit = (label: string): Quantity | string => {
-        const q = parseQuantity(label);
+        const q = read(label);
         return q ? conform(q, shape, axis) : "not a number with a unit";
       };
       w.fit = fit;
@@ -559,7 +621,7 @@ function buildWork(
       const spell = (unit: string) => (unit === fig?.unit ? fig.spelled : unit);
       w.labelOf = (label) => {
         const q = fit(label);
-        return typeof q === "string" ? label : formatQuantity(q, spell);
+        return typeof q === "string" ? label : write(formatQuantity(q, spell));
       };
       const dropped = base.flatMap((v) => {
         const q = fit(v);
@@ -601,22 +663,24 @@ function buildWork(
   // Of the spellings that became one text value, show the one the data uses most; on a tie, the standard one
   // ("PUF" rather than "Puff").
   if (!w.measure && !w.count) {
+    const same = (a: string, b: string) => write(a).toLowerCase() === write(b).toLowerCase();
     const used = (label: string) =>
       src.raws
-        .filter((r) => r.label.toLowerCase() === label.toLowerCase())
+        .filter((r) => same(r.label, label))
         .reduce((n, r) => n + r.listings + Math.max(0, ...Object.values(r.demand)), 0);
     for (const it of w.items) {
       if (it.origs.length < 2) continue;
       const best = [...it.origs].sort(
         (a, b) => used(b) - used(a) || Number(standardSpelling(b)) - Number(standardSpelling(a)),
       )[0]!;
-      it.vc.value = tidy(best);
+      it.vc.value = w.labelOf(best);
     }
   }
 
   // A measurement's exact value inside one of its ranges is that range ("1000 L" beside "500 - 1000 L"): the range
   // already counts it (inRange), so it goes rather than overlap.
-  if (w.measure && w.fit && !w.fromDoc) {
+  // A temperature range is what one product runs across, not a group of settings: -40 °C stays beside -45 to -35 °C.
+  if (w.measure && w.measure !== "temperature" && w.fit && !w.fromDoc) {
     const quantity = (it: Item) => {
       const q = w.fit!(it.vc.value);
       return typeof q === "object" ? q : null;
@@ -677,7 +741,7 @@ function buildWork(
       w.usedDoc = true;
       w.fromDoc = true;
     }
-  } else if (w.measure && (few || mixed) && w.eligible) {
+  } else if (w.measure && w.measure !== "temperature" && (few || mixed) && w.eligible) {
     w.warnings.push(
       `"${f.name}": ${why}, and the category document has no matching ISQ to take values from.`,
     );
@@ -835,6 +899,52 @@ const highs = (w: Work) => w.items.filter((it) => it.vc.level === "High");
 /** Is this ISQ thin (so the category document may be used on it)? */
 const isThin = (w: Work) => highs(w).length <= THIN_HIGH;
 
+/** Does the category document list this value? null for an ISQ that isn't checked against it (validate). */
+function docLists(w: Work): ((key: string, value: string) => boolean) | null {
+  if (!w.eligible || w.mergedInto || w.measure || w.fromDoc || !w.pair) return null;
+  if (BRAND_ISQ.test(w.f.name.trim())) return null;
+  const doc = w.pair.isq.values.filter((v) => !isJunk(v));
+  if (!doc.length) return null;
+  const keys = new Set(doc.map((v) => w.keyOf(v)));
+  return (key, value) =>
+    keys.has(key) || doc.some((d) => isGenericOf(value, d) || isGenericOf(d, value));
+}
+
+/**
+ * Text ISQs paired with the category document: every value is checked against the document's. One it lists (the
+ * same value, or a more general or more specific form of it) is marked `in_doc`. One it doesn't list stays only
+ * when the data vouches for it: MEDIUM_AT % of the keyword demand, or MIN_VOUCH_LISTINGS listings. What is left is
+ * one seller's wording ("Sailent Air Compressor" under Compressor Type), and goes. Brands have their own list.
+ */
+function validate(w: Work) {
+  const listed = docLists(w);
+  if (!listed) return;
+  const { isq, values } = w.pair!;
+  const vouched = (demand: number | null | undefined, listings: number | undefined) =>
+    (demand ?? 0) >= MEDIUM_AT || (listings ?? 0) >= MIN_VOUCH_LISTINGS;
+
+  const out: Item[] = [];
+  let found = 0;
+  for (const it of w.items) {
+    const ok = it.origs.some((o) => values.has(o)) || listed(it.key, it.vc.value);
+    it.vc = { ...it.vc, in_doc: ok };
+    if (ok) found++;
+    else if (!vouched(it.vc.demand_pct, it.vc.listings)) out.push(it);
+  }
+  // The listings can't bring back, or add, a value neither side vouches for.
+  for (const r of w.src.raws) {
+    const key = w.keyOf(r.label);
+    if (!key || listed(key, r.label)) continue;
+    const s = score(w.groups.get(key), w.src);
+    if (!vouched(s.demand_pct, s.listings)) w.rejected.add(key);
+  }
+  if (found) w.usedDoc = true;
+  if (out.length) w.items = w.items.filter((it) => !out.includes(it));
+  w.notes.push(
+    `"${w.f.name}": checked against the category document's "${isq.name}": ${found} value(s) listed there${out.length ? `; left out ${out.map((it) => it.vc.value).join(", ")}: not listed, and on fewer than ${MIN_VOUCH_LISTINGS} listings with little keyword demand` : ""}.`,
+  );
+}
+
 /** 3 · thin ISQ: listing values the keywords missed, then the category document (lift, then add). */
 function boost(w: Work) {
   if (!w.eligible || w.mergedInto || w.fromDoc || !isThin(w)) return;
@@ -869,6 +979,7 @@ function boost(w: Work) {
         level: to,
         why: `${it.vc.why} · listed in the category document's ${pair.isq.name}`,
         lifted: true,
+        in_doc: true,
       };
       w.usedDoc = true;
     }
@@ -901,7 +1012,8 @@ function boost(w: Work) {
     for (const r of w.src.raws) {
       if (r.listings <= 0) continue;
       const key = w.keyOf(r.label);
-      if (!key || isJunk(r.label) || fromListings.some((it) => it.key === key)) continue;
+      if (!key || isJunk(r.label) || w.rejected.has(key)) continue;
+      if (fromListings.some((it) => it.key === key)) continue;
       const s = score(w.groups.get(key), w.src);
       if (s.level === "Low") continue;
       fromListings.push({
@@ -999,7 +1111,19 @@ const NUMBER_WORDS: Record<string, number> = {
 /** "24 Tray", "Single Flavour", "2+1 Flavour": a number (or number word, or a sum) and a noun. */
 const COUNT_VALUE = /^(\d+(?:\.\d+)?|\d+\s*\+\s*\d+|[a-z]+)\s+([a-z]+)$/i;
 /** A count word without its plural or its British spelling: "Flavours" and "Flavor" are one, "Trays" is "tray". */
-const countStem = (word: string) => stem(word.toLowerCase()).replace(/our$/, "or");
+const countStem = (word: string) => {
+  const s = stem(word.toLowerCase()).replace(/our$/, "or");
+  return COUNT_SYNONYMS[s] ?? s;
+};
+/** Words sellers use for one counted thing: "4 Seater" is 4 seats, "Two Lamp" 2 lights, "33 Cavity" 33 cubes. */
+const COUNT_SYNONYMS: Record<string, string> = {
+  seater: "seat",
+  lamp: "light",
+  storey: "floor",
+  cavity: "cube",
+  cavitie: "cube",
+  grid: "cube",
+};
 
 interface Count {
   stem: string;
@@ -1020,6 +1144,7 @@ function namedNoun(name: string): string | null {
     name.match(/\b(?:number|no\.?|nos\.?)\s+of\s+([a-z]+)/i)?.[1] ??
     countedInBrackets(name)?.split(/\s+/).pop() ??
     name.match(/\b([a-z]+)\s+count\b/i)?.[1] ??
+    name.match(/^([a-z]+s)\s+per\s+[a-z]+$/i)?.[1] ??
     name.match(COUNT_NOUN)?.[0] ??
     null
   );
@@ -1029,6 +1154,12 @@ function namedNoun(name: string): string | null {
 function countIn(value: string, count: Count): { n: number | null } | null {
   const v = value.trim();
   if (count.bare && /^\d+$/.test(v)) return { n: Number(v) };
+  // The ground floor is one: "G+1" has 2 floors.
+  if (count.stem === "floor") {
+    if (/^ground floor( only)?$/i.test(v)) return { n: 1 };
+    const above = unitSpelling(v).match(/^G\+(\d+)$/)?.[1];
+    if (above) return { n: Number(above) + 1 };
+  }
   const m = v.match(COUNT_VALUE);
   if (!m || countStem(m[2]!) !== count.stem) return null;
   const num = m[1]!.toLowerCase();
@@ -1038,21 +1169,36 @@ function countIn(value: string, count: Count): { n: number | null } | null {
 }
 
 const makeCount = (word: string, bare: boolean): Count => {
-  const plural = /s$/i.test(word) ? word : `${word}s`;
+  const plural = /s$/i.test(word)
+    ? word
+    : /[^aeiou]y$/i.test(word)
+      ? word.replace(/y$/i, "ies")
+      : `${word}s`;
   // "Lanes" → "Lane", "Boxes" → "Box", "Trays" → "Tray".
-  const singular = /(s|x|z|ch|sh)es$/i.test(plural) ? plural.slice(0, -2) : plural.slice(0, -1);
+  const singular = /[^aeiou]ies$/i.test(plural)
+    ? plural.replace(/ies$/i, "y")
+    : /(s|x|z|ch|sh)es$/i.test(plural)
+      ? plural.slice(0, -2)
+      : plural.slice(0, -1);
   return { stem: countStem(word), singular, plural, bare };
 };
 
 /** A count ISQ compares its values by number and writes them one way ("10", "10 tray" → "10 Trays"). */
 function applyCount(w: Work, count: Count) {
   w.count = count;
+  // Floors are written the way this ISQ's data writes them: "G+1" when it has any such value.
+  const ground =
+    count.stem === "floor" &&
+    [...w.f.values, ...w.src.raws.map((r) => r.label)].some((l) =>
+      /^G\+[1-9]/.test(unitSpelling(l)),
+    );
   w.keyOf = (label) => {
     const n = countIn(label, count)?.n;
     return n != null ? `#${n} ${count.stem}` : valueKey(label) || null;
   };
   w.labelOf = (label) => {
     const n = countIn(label, count)?.n;
+    if (ground && n != null && n > 1) return `G+${n - 1}`;
     return n != null ? `${n} ${n === 1 ? count.singular : count.plural}` : tidy(label);
   };
 }
@@ -1189,6 +1335,13 @@ function declutter(w: Work, live: DocMcat | null, mcat: string) {
 
     // Without a live ISQ: what doesn't belong goes.
     if (mixed) {
+      // One word among a capacity's figures ("Small" beside "5 m³", "10 m³", "100 m³") isn't one of them.
+      const plain = words.filter((it) => !/\d/.test(it.vc.value));
+      if (plain.length === 1 && figures.length >= 3 && measureKind(w.f.name)) {
+        w.items = w.items.filter((it) => it !== plain[0]);
+        w.notes.push(`"${w.f.name}": left out ${list(plain)}: its other values are figures.`);
+        return;
+      }
       if (words.length < figures.length && !wrongUnit) {
         w.warnings.push(
           `"${w.f.name}" mixes figures (${list(figures)}) with words (${list(words)}), and input 4 has no live ISQ for it to take values from.`,
@@ -1262,6 +1415,10 @@ function inOrder(w: Work, items: Item[]): Item[] {
         return a.i - b.i;
       })
       .map((k) => k.it);
+  if (w.measure === "temperature") {
+    const sorted = inNumberOrder(items.map((it) => it.vc.value));
+    return sorted ? sorted.map((v) => items.find((it) => it.vc.value === v)!) : items;
+  }
   if (w.fit) {
     const keyed: { it: Item; at: number[] }[] = [];
     for (const it of items) {
@@ -1285,19 +1442,206 @@ function inOrder(w: Work, items: Item[]): Item[] {
   return items;
 }
 
+/** A number of something ("6 Seater", "36 Tray"), or a figure with a unit. */
+const startsWithNumber = (v: string) => /^\d/.test(v.trim());
+
 /**
- * 4 · the values shown: High and Medium (with HIGH_ONLY_AT or more High, only those), best first, or smallest
- * first when they are numbers.
+ * Last, the numbers of a numeric ISQ that don't belong beside the others:
+ * - a count of something else: "36 Tray" under Number of Baskets, "150 L" under Number of Seats (when most values
+ *   are such figures, the ISQ is left with too few to show);
+ * - one value of another quantity: "60 Ah" among amperes, "50 Hz" among volts;
+ * - overlaps: an exact value inside a range, or two ranges that cross ("10 - 25 kW" and "10 - 50 kW"). The kind the
+ *   list has more of stays (ranges or exact values); of two crossing ranges, the stronger.
+ * Never leaves an ISQ that could be shown with fewer than MIN_VALUES, except in the first case.
  */
-function shown(w: Work): Item[] {
-  const high = highs(w);
-  return ordered(w, capped(w, high.length >= HIGH_ONLY_AT ? high : strong(w)));
+function sortOutNumbers(w: Work) {
+  if (!w.eligible || w.mergedInto || w.measure === "temperature") return;
+  const drop = (out: Item[], why: string, least = MIN_VALUES) => {
+    if (!out.length || w.items.length - out.length < least) return;
+    w.items = w.items.filter((it) => !out.includes(it));
+    w.notes.push(`"${w.f.name}": left out ${out.map((it) => it.vc.value).join(", ")}: ${why}.`);
+  };
+  const noun = w.count?.stem ?? (namedNoun(w.f.name) ? countStem(namedNoun(w.f.name)!) : null);
+  if (!w.measure && noun) {
+    const count = w.count ?? makeCount(noun, true);
+    // "5001 - 10000" and "3-Room Complex" are of the same thing; a "1 BHK" has rooms.
+    const counts = (v: string) => {
+      const words = (v.match(/[a-z]+/gi) ?? []).filter((x) => !/^(to|and|above|below)$/i.test(x));
+      return (
+        !words.length ||
+        words.some(
+          (x) => countStem(x) === count.stem || (count.stem === "room" && /^bhk$/i.test(x)),
+        )
+      );
+    };
+    const others = w.items.filter(
+      (it) => startsWithNumber(it.vc.value) && !countIn(it.vc.value, count) && !counts(it.vc.value),
+    );
+    const figures = others.filter((it) => hasFigure(it.vc.value));
+    if (figures.length > w.items.length / 2)
+      drop(figures, `figures, but the name counts ${count.plural.toLowerCase()}`, 0);
+    else if (w.items.filter((it) => countIn(it.vc.value, count)).length >= MIN_VALUES)
+      drop(others, `not numbers of ${count.plural.toLowerCase()}`);
+  }
+
+  const amounts = () =>
+    w.items.flatMap((it) => {
+      const a = plainAmount(it.vc.value);
+      return a ? [{ it, ...a }] : [];
+    });
+  if (!w.measure) {
+    const kinds = new Map<string, Item[]>();
+    for (const a of amounts()) kinds.set(a.kind, [...(kinds.get(a.kind) ?? []), a.it]);
+    const [most, ...rest] = [...kinds.values()].sort((a, b) => b.length - a.length);
+    if (most && most.length >= 3)
+      drop(
+        rest.filter((k) => k.length === 1 && most.length >= 3).flat(),
+        "another quantity than the other values",
+      );
+  }
+
+  const list = amounts();
+  const ranges = list.filter((a) => a.range);
+  const exact = list.filter((a) => !a.range);
+  const inside = (e: (typeof list)[number], r: (typeof list)[number]) =>
+    // "Above 1000 L" starts after 1000 L.
+    e.kind === r.kind && (r.high === Infinity ? e.low > r.low : e.low >= r.low && e.low <= r.high);
+  const cross = (a: (typeof list)[number], b: (typeof list)[number]) =>
+    a !== b && a.kind === b.kind && a.low < b.high && b.low < a.high;
+  const why = "it overlaps another value";
+  // As many of each: the ranges, unless they overlap one another too.
+  const tidyRanges = !ranges.some((a) => ranges.some((b) => cross(a, b)));
+  if (ranges.length > exact.length || (ranges.length === exact.length && tidyRanges))
+    drop(
+      exact.filter((e) => ranges.some((r) => inside(e, r))).map((a) => a.it),
+      why,
+    );
+  else
+    drop(
+      ranges.filter((r) => exact.some((e) => inside(e, r))).map((a) => a.it),
+      why,
+    );
+  // "Up to 100 W" and "Up to 250 W" are limits, not groups: they may nest.
+  const kept = ranges.filter((r) => w.items.includes(r.it) && r.low > 0 && r.high < Infinity);
+  const out = new Set<Item>();
+  for (const a of kept)
+    for (const b of kept) {
+      if (out.has(a.it) || out.has(b.it)) continue;
+      if (cross(a, b)) out.add(sorted([a.it, b.it])[1]!);
+    }
+  drop([...out], why);
 }
 
-/** A Tier 2 ISQ keeps its MAX_TIER2_VALUES strongest values (picked best first, then put in display order). */
-function capped(w: Work, items: Item[]): Item[] {
-  return w.f.tier === "Tier 2" ? sorted(items).slice(0, MAX_TIER2_VALUES) : items;
+/**
+ * One scale and one rate in a text ISQ: beside "8 kV" and "12 kV", "13000 V" is 13 kV; beside "2 m³/day" and
+ * "3 m³/day", "5 m³" is a day's too.
+ */
+function sameScale(w: Work) {
+  if (w.measure || w.count) return;
+  const rename = (it: Item, value: string) => {
+    if (it.vc.value !== value) it.vc = { ...it.vc, value };
+  };
+  for (const [small, big] of [
+    ["V", "kV"],
+    ["W", "kW"],
+  ]) {
+    const re = new RegExp(`^(\\d+)000 ${small}( [AD]C)?$`);
+    if (w.items.filter((it) => new RegExp(`\\d ${big}$`).test(it.vc.value)).length < 2) continue;
+    for (const it of w.items) rename(it, it.vc.value.replace(re, `$1 ${big}$2`));
+  }
+  for (const unit of ["m³", "kg"]) {
+    const daily = w.items.filter((it) => it.vc.value.endsWith(` ${unit}/day`)).length;
+    if (daily < 2) continue;
+    for (const it of w.items) {
+      const value = it.vc.value.replace(new RegExp(`(\\d ${unit})$`), "$1/day");
+      const twin = w.items.find((x) => x !== it && x.vc.value === value);
+      if (twin) {
+        absorb(w, twin, it);
+        w.items = w.items.filter((x) => x !== it);
+      } else rename(it, value);
+    }
+  }
 }
+
+/**
+ * A temperature ISQ takes its values from the live ISQ (input 4) or, when that has none, the category document
+ * (input 3), never from the products: sellers' temperatures are too loosely typed. The products only say how common
+ * each one is. With temperatures in neither, the ISQ has no values left and isn't shown. One that holds words only
+ * ("Freezer Only") isn't a list of temperatures and stays as it is.
+ */
+function temperaturesFromLists(w: Work, live: DocMcat | null, doc: DocMcat | null) {
+  if (!w.eligible || !isTemperatureName(w.f.name)) return;
+  const shape: QuantityShape = { kind: "temperature", unit: CELSIUS, axes: 1 };
+  const fit = (label: string) => {
+    const q = parseTemperature(label);
+    return q ? conform(q, shape) : "not a temperature";
+  };
+  const key = (label: string) => {
+    const q = fit(label);
+    return typeof q === "string" ? null : quantityKey(q);
+  };
+  const lists = [
+    ...(live?.isqs ?? []).map((isq) => ({ isq, from: "live" as const })),
+    ...(doc?.isqs ?? []).map((isq) => ({ isq, from: "doc" as const })),
+  ].filter(
+    ({ isq }) =>
+      isTemperatureName(isq.name) &&
+      new Set(isq.values.map(key).filter(Boolean)).size >= MIN_VALUES,
+  );
+  const list = lists[0];
+  if (!list && w.measure !== "temperature") return;
+
+  w.measure = "temperature";
+  w.shape = shape;
+  w.fit = fit;
+  w.keyOf = key;
+  w.labelOf = (label) => {
+    const q = fit(label);
+    return typeof q === "string" ? label : formatQuantity(q);
+  };
+  w.count = null;
+  w.groups = groupBy(w.src, key);
+  // Nothing is added to them from the listings (boost).
+  w.fromDoc = true;
+  w.pair = null;
+  if (!list) {
+    w.items = [];
+    w.notes.push(
+      `"${w.f.name}": not shown: neither the live ISQs nor the category document has temperatures for it, and the products' aren't used.`,
+    );
+    return;
+  }
+  const { isq, from } = list;
+  const label =
+    from === "live" ? `the live ISQ ${isq.name}` : `the category document's ${isq.name}`;
+  w.items = fewest(listItems(w, isq.values, from, label));
+  if (from === "doc") {
+    w.pair = { filter: w.f, isq, values: new Map() };
+    w.usedDoc = true;
+  }
+  w.notes.push(
+    `"${w.f.name}": values taken from ${label}: ${w.items.map((it) => it.vc.value).join(", ")}.`,
+  );
+}
+
+/**
+ * A lone warm temperature among cold ones ("40 C" beside "-40 °C" and "-30 °C") lost its minus or is the room's: it
+ * isn't what the freezer reaches.
+ */
+function lostMinus(w: Work) {
+  if (w.measure !== "temperature") return;
+  const at = (it: Item) => parseTemperature(it.vc.value)?.nums ?? [];
+  const cold = w.items.filter((it) => at(it)[0]! <= -10);
+  const warm = w.items.filter((it) => at(it).length === 1 && at(it)[0]! >= 18);
+  if (!warm.length || cold.length < 2 || cold.length + warm.length < w.items.length * 0.6) return;
+  w.items = w.items.filter((it) => !warm.includes(it));
+  w.notes.push(
+    `"${w.f.name}": left out ${warm.map((it) => it.vc.value).join(", ")}: the other temperatures are far below zero.`,
+  );
+}
+
+/** 4 · the values that can be shown: High and Medium. Which of them are, and in what order: topValues, at the end. */
+const shown = (w: Work): Item[] => ordered(w, strong(w));
 
 /**
  * Values in their display order: a live ISQ's in its own order, the rest best first; either way, values that
@@ -1340,18 +1684,86 @@ export interface SelectReport {
 }
 
 /**
- * The eligible ISQs the category document is needed for: measurements (it says their unit and shape) and thin
- * ones (it may add to them). Only these are sent to the pairing call.
+ * The eligible ISQs the category document is needed for: measurements (it says their unit and shape), and every
+ * text ISQ (its values are checked against the document's, and a thin one may be added to). Brand has its own list.
  */
-export function isqsNeedingDoc(
+export function isqsNeedingDoc(filters: FilterRow[]): FilterRow[] {
+  return filters.filter((f) => isEligible(f) && !BRAND_ISQ.test(f.name.trim()));
+}
+
+/**
+ * The spec audit's values (`listed`) that at least MIN_BACKED_PRODUCTS products have, in any spelling. A product's value
+ * counts for one of them only, so two spellings of it, or two ranges that both hold it, are never two values.
+ */
+function backedValues(w: Work, listed: string[]): { key: string; label: string }[] {
+  const options = listed.flatMap((v) => {
+    const key = isJunk(v) ? null : w.keyOf(v);
+    return key ? [{ key, label: w.labelOf(v) }] : [];
+  });
+  const products = new Map<string, number>();
+  for (const r of w.src.raws) {
+    if (r.listings <= 0 || isJunk(r.label)) continue;
+    const key = w.keyOf(r.label);
+    const hit =
+      options.find((o) => o.key === key) ??
+      options.find((o) => holdsAmount(o.label, r.label) || holdsSize(o.label, r.label));
+    if (hit) products.set(hit.key, (products.get(hit.key) ?? 0) + r.listings);
+  }
+  const all = [...products]
+    .filter(([, n]) => n >= MIN_BACKED_PRODUCTS)
+    .map(([key]) => options.find((o) => o.key === key)!);
+  // "Steel" beside "Mild Steel" is one value, not two.
+  return all.filter((a) => !all.some((b) => b !== a && isGenericOf(a.label, b.label)));
+}
+
+/**
+ * Moves a Tier 2 or Tier 3 filter to Tier 1 when at least MIN_BACKED of its values are in the spec audit (input 3) and
+ * in the product JSON (input 5), both, each on MIN_BACKED_PRODUCTS products or more. Runs before the audit is paired and
+ * the values are picked, so a moved filter is cleaned, checked and shown like any Tier 1 one. It goes after the filters
+ * already in Tier 1 (Tier 2 ones first), and none of them moves down. In place; returns a note per moved filter.
+ */
+export function promoteBacked(
   filters: FilterRow[],
   ev: Pick<Evidence, "aggregation" | "listing">,
-): FilterRow[] {
-  // Every Tier 1 ISQ and every Tier 2 High one can be shown, so each of them may need the document.
-  const works = filters.filter(isEligible).map((f) => buildWork(f, ev, null));
-  return works
-    .filter((w) => Boolean(measureKind(w.f.name)) || Boolean(w.measure) || isThin(w))
-    .map((w) => w.f);
+  doc: DocMcat | null,
+  spelling?: Respellings,
+  /** Off: filters carry no UI pattern (filter-gen's "Include UI design"). */
+  uiDesign = true,
+): string[] {
+  if (!doc?.isqs.length || doc.live || !ev.listing?.count) return [];
+  // Tier 1 filters are paired with the audit first, so a lower one can't move up on a list that is theirs.
+  const order = filters
+    .filter((f) => !isExcludedIsq(f.name))
+    .sort((a, b) => TIER_RANK[a.tier]! - TIER_RANK[b.tier]! || a.rank - b.rank);
+  const pairs = parseDocPairs(null, order, doc, (f) => figureUnitOf(f, ev));
+  const listOf = new Map(pairs.map((p) => [p.filter, p.isq]));
+  const notes: string[] = [];
+  let rank = Math.max(0, ...order.filter((f) => f.tier === "Tier 1").map((f) => f.rank));
+  for (const f of order) {
+    const isq = listOf.get(f);
+    if (f.tier === "Tier 1" || !isq) continue;
+    const w = buildWork(f, ev, null, spelling?.get(filters.indexOf(f)));
+    const backed = backedValues(w, isq.values);
+    if (backed.length < MIN_BACKED) continue;
+    // One the filter left out is one of its values again: a rare one, or any past the 4 a Tier 3 filter holds.
+    const missing = backed.filter((o) => !w.items.some((it) => it.key === o.key));
+    f.values = [...f.values, ...missing.map((o) => o.label)];
+    // A Tier 3 filter was "display only"; now it is one to pick from.
+    if (!uiDesign) f.ui_pattern = "";
+    else if (/display/i.test(f.ui_pattern))
+      f.ui_pattern = f.values.length <= 4 ? "single-select" : "multi-select checkboxes";
+    const why = `${backed.map((o) => o.label).join(", ")} are in the spec audit's "${isq.name}" and on ${MIN_BACKED_PRODUCTS} or more products each`;
+    notes.push(`"${f.name}" moved from ${f.tier} to Tier 1: ${why}.`);
+    f.rationale += ` (moved from ${f.tier} to Tier 1: ${why})`;
+    f.tier = "Tier 1";
+    f.rank = ++rank;
+  }
+  for (const tier of ["Tier 2", "Tier 3"])
+    filters
+      .filter((f) => f.tier === tier)
+      .sort((a, b) => a.rank - b.rank)
+      .forEach((f, i) => (f.rank = i + 1));
+  return notes;
 }
 
 /**
@@ -1369,9 +1781,13 @@ export function selectIsqs(
   /** The MCAT's name (for values that are the MCAT itself, or contradict it) and its category document. */
   opts: {
     mcat?: string | undefined;
+    /** Its id, for the levels set by hand (value-overrides.ts). */
+    mcatId?: string | undefined;
     doc?: DocMcat | null;
     /** Misspelt words per ISQ, by its position in `filters` (skill 16). */
     spelling?: Respellings;
+    /** The MCAT's brand categories from the search cloud: they head the Brand filter. */
+    brands?: BrandCategory[] | undefined;
   } = {},
 ): SelectReport {
   const pairOf = new Map(pairs.map((p) => [p.filter, p]));
@@ -1385,10 +1801,25 @@ export function selectIsqs(
   // are not merged. A value under both stays under the one where it is stronger (below). Best ISQ first.
   const live = works.filter((w) => w.eligible).sort((a, b) => better(a, b, ranking));
 
+  for (const w of works) temperaturesFromLists(w, liveIsqs, opts.doc ?? null);
+  for (const w of works) lostMinus(w);
+  for (const w of works) validate(w);
   for (const w of works) boost(w);
   for (const w of works) declutter(w, liveIsqs, opts.mcat ?? "");
   // Again: the document, the listings and the live ISQ may have added a value in another form.
   for (const w of works) mergeVariants(w);
+  for (const w of works) {
+    lostMinus(w);
+    sameScale(w);
+    sortOutNumbers(w);
+  }
+  // Values added since the check (from the listings or the document) say whether the document lists them too.
+  for (const w of works) {
+    const listed = docLists(w);
+    if (listed)
+      for (const it of w.items)
+        it.vc.in_doc ??= it.vc.source === "doc" || listed(it.key, it.vc.value);
+  }
 
   // A value shown under two ISQs stays under the one where it is stronger (text values only).
   const shownOf = new Map(works.map((w) => [w, shown(w)]));
@@ -1434,9 +1865,7 @@ export function selectIsqs(
     else delete f.value_confidence;
     // Its High and Medium values; an ISQ with none of those still shows what it has (Low), not nothing.
     const showing = shownOf.get(w)!;
-    f.selected_values = (showing.length ? showing : ordered(w, capped(w, w.items))).map(
-      (it) => it.vc.value,
-    );
+    f.selected_values = (showing.length ? showing : ordered(w, w.items)).map((it) => it.vc.value);
     // An ISQ with 0 or 1 values left to show isn't a filter a buyer can use: not shown.
     const n = f.selected_values.length;
     if (!reason.has(w) && n < MIN_VALUES)
@@ -1457,6 +1886,19 @@ export function selectIsqs(
   }
 
   fillThin(filters, ev, liveIsqs, opts.doc ?? null, opts.mcat ?? "", notes);
+  const brandNote = applyBrandCategories(
+    filters,
+    opts.brands ?? [],
+    opts.mcat ?? "",
+    otherBrands(ev, liveIsqs, opts.doc ?? null),
+    Boolean(ev.listing?.count),
+  );
+  if (brandNote) notes.push(brandNote);
+
+  lowerUnlisted(filters, ev.listing?.count ?? 0, onProducts(ev.listing));
+  applyOverrides(filters, { id: opts.mcatId ?? "", name: opts.mcat ?? "" });
+  for (const f of filters)
+    if (f.selected_values) f.selected_values = topValues(f, f.value_confidence);
 
   const failed = checkSelection(filters);
   return {
@@ -1473,11 +1915,35 @@ export function selectIsqs(
  * 8 · the check: every rule, verified on the finished filters. Returns one line per rule that doesn't hold
  * (none when all is well), so a slip in the steps above can't pass silently.
  */
+/**
+ * Counts the listings that have a value in another unit ("4500 mm" for "4.5 m") or as a kind of it ("Axial Piston"
+ * for "Piston"), so that only a value on no product at all counts as a fill rate of zero. Brands have their own merge.
+ */
+export function onProducts(listing: Evidence["listing"]): CountOnProducts {
+  return (f, value) => {
+    if (f.brand_list || !f.linked_listing_spec) return null;
+    const spec = listing?.fields.find((x) => norm(x.key) === norm(f.linked_listing_spec!));
+    if (!spec?.filled) return null;
+    // A temperature is on a product only as itself: its values were already counted in every spelling.
+    if (f.unit === CELSIUS) return null;
+    const on = (has: (raw: string) => boolean) => {
+      const listings = (spec.all ?? spec.top)
+        .filter(([raw]) => has(raw))
+        .reduce((n, [, k]) => n + k, 0);
+      const fill_pct = Math.min(100, round1((listings / spec.filled) * 100));
+      return listings ? { listings, fill_pct, spec: spec.key } : null;
+    };
+    const bySize = on((raw) => holdsSize(value, raw));
+    if (bySize) return { ...bySize, size: true };
+    return on((raw) => holdsAmount(value, raw) || isGenericOf(value, raw));
+  };
+}
+
 /** An MCAT is given at least this many ISQs (fillThin). */
 export const MIN_SHOWN_ISQS = 3;
 
 /** Two ISQ names for one attribute: the same name words, or one name's words inside the other's. */
-function namesMatch(a: string, b: string): boolean {
+export function namesMatch(a: string, b: string): boolean {
   const ta = nameTokens(a);
   const tb = nameTokens(b);
   if (!ta.length || !tb.length) return false;
@@ -1577,6 +2043,28 @@ function fillThin(
     );
 }
 
+/**
+ * fillThin again, for an MCAT whose temperature ISQ was hidden after the selection (skill 18): that list isn't one to
+ * add back. Returns what was added.
+ */
+export function topUp(
+  filters: FilterRow[],
+  ev: Pick<Evidence, "aggregation" | "listing">,
+  live: DocMcat | null,
+  doc: DocMcat | null,
+  mcat: string,
+): string[] {
+  const notes: string[] = [];
+  const had = new Set(filters.filter((f) => f.selected));
+  const others = (list: DocMcat | null) =>
+    list && { ...list, isqs: list.isqs.filter((q) => !isTemperatureName(q.name)) };
+  fillThin(filters, ev, others(live), others(doc), mcat, notes);
+  const added = filters.filter((f) => f.selected && !had.has(f));
+  lowerUnlisted(added, ev.listing?.count ?? 0, onProducts(ev.listing));
+  for (const f of added) f.selected_values = topValues(f, f.value_confidence);
+  return notes;
+}
+
 export function checkSelection(filters: FilterRow[]): string[] {
   const failed: string[] = [];
   const picked = filters.filter((f) => f.selected);
@@ -1591,27 +2079,34 @@ export function checkSelection(filters: FilterRow[]): string[] {
       failed.push(`${name} is Tier 2 with ${f.confidence} confidence but is shown.`);
     if (values.length < MIN_VALUES)
       failed.push(`${name} is shown with ${values.length} value(s) (at least ${MIN_VALUES}).`);
-    // An ISQ with no High or Medium value shows its Low ones instead (it is shown whatever its values).
-    const weak = values.filter((v) => level.get(v) !== "High" && level.get(v) !== "Medium");
-    if (weak.length && weak.length < values.length)
+    if (values.length > MAX_SHOWN_VALUES)
+      failed.push(`${name} shows ${values.length} values (at most ${MAX_SHOWN_VALUES}).`);
+    // A Low value beside High or Medium ones is one on no product (lowerUnlisted), a size found on a few by length and
+    // width only (by_size), or a brand; and it never takes the place of a High or Medium one.
+    const low = values.filter((v) => level.get(v) !== "High" && level.get(v) !== "Medium");
+    const onProduct = new Set(
+      (f.value_confidence ?? [])
+        .filter((c) => (c.listings ?? 0) > 0 && !c.by_size)
+        .map((c) => c.value),
+    );
+    const weak = low.filter((v) => onProduct.has(v));
+    if (!f.brand_list && weak.length && low.length < values.length)
       failed.push(`${name} shows values that aren't High or Medium: ${weak.join(", ")}.`);
-    const high = values.filter((v) => level.get(v) === "High").length;
-    if (high >= HIGH_ONLY_AT && high < values.length)
-      failed.push(`${name} has ${high} High values but still shows Medium ones.`);
+    const left = f.values.filter(
+      (v) => !values.includes(v) && (level.get(v) === "High" || level.get(v) === "Medium"),
+    );
+    if (low.length && left.length)
+      failed.push(`${name} shows Low values but leaves out ${left.join(", ")}.`);
     const long = values.filter(tooLong);
     if (long.length)
       failed.push(`${name} shows values longer than ${MAX_VALUE_WORDS} words: ${long.join(", ")}.`);
-    if (f.tier === "Tier 2" && values.length > MAX_TIER2_VALUES)
-      failed.push(
-        `${name} is Tier 2 but shows ${values.length} values (at most ${MAX_TIER2_VALUES}).`,
-      );
 
     // Measurements: every value a quantity, all of one kind, one unit and the same count of numbers; a
     // Length, Width or Height is always one number.
     if (f.unit) {
       const shapes = new Set<string>();
       for (const v of values) {
-        const q = parseQuantity(v);
+        const q = readQuantity(v, f.unit);
         if (!q) failed.push(`${name}: "${v}" is not a number with a unit.`);
         else {
           shapes.add(`${q.kind}|${q.unit}|${q.kind === "dims" ? q.nums.length : 1}`);
@@ -1626,8 +2121,8 @@ export function checkSelection(filters: FilterRow[]): string[] {
     // No duplicates: the same value twice, or (text) a generic beside its specific.
     const measured = Boolean(f.unit);
     const keys = values.map((v) => {
-      const q = measured ? parseQuantity(v) : null;
-      return q ? quantityKey(q) : valueKey(v);
+      const q = measured ? readQuantity(v, f.unit) : null;
+      return q ? quantityKey(q) : (amountKey(v) ?? valueKey(v));
     });
     const twice = values.filter((_, i) => keys.indexOf(keys[i]!) !== i);
     if (twice.length) failed.push(`${name} shows a value twice: ${twice.join(", ")}.`);
@@ -1638,7 +2133,7 @@ export function checkSelection(filters: FilterRow[]): string[] {
         .filter((c) => c.source === "live" || c.source === "doc")
         .map((c) => c.value),
     );
-    if (!measured)
+    if (!measured && !f.brand_list)
       for (const a of values)
         for (const b of values)
           if (a !== b && !listed.has(a) && isGenericOf(a, b))

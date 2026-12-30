@@ -9,6 +9,8 @@ interface InputPanelProps {
   text: string;
   onTextChange: (value: string) => void;
   onFile: (file: File) => void;
+  /** Set to take several files at once; they then come here instead of `onFile`. */
+  onFiles?: (files: File[]) => void;
   status?: { kind: "ok" | "error" | "busy"; message: string } | null;
   /** What was detected in the data (columns, row counts) — shown under the paste box. */
   detail?: string;
@@ -27,6 +29,7 @@ export function InputPanel({
   text,
   onTextChange,
   onFile,
+  onFiles,
   status,
   detail,
   tall,
@@ -35,6 +38,13 @@ export function InputPanel({
 }: InputPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+
+  function take(list: FileList | null | undefined) {
+    const files = [...(list ?? [])];
+    if (!files.length) return;
+    if (onFiles) onFiles(files);
+    else onFile(files[0]!);
+  }
 
   return (
     <div className={`panel flex flex-col p-4 ${className ?? ""}`}>
@@ -61,8 +71,7 @@ export function InputPanel({
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
-          const file = e.dataTransfer.files?.[0];
-          if (file) onFile(file);
+          take(e.dataTransfer.files);
         }}
         className={`w-full rounded-md border-2 border-dashed px-3 py-4 text-xs transition-colors ${
           dragging
@@ -76,10 +85,10 @@ export function InputPanel({
         ref={inputRef}
         type="file"
         accept={accept}
+        multiple={Boolean(onFiles)}
         className="hidden"
         onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) onFile(file);
+          take(e.target.files);
           e.target.value = "";
         }}
       />

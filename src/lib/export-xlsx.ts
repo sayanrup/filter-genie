@@ -3,9 +3,16 @@ import type { ContextComparison } from "./compare";
 import type { FilterResult } from "./filter-gen";
 import { filterRangeText, sizeText } from "./ranges";
 import { isShown } from "./select-isqs";
-import { valuesWithConfidence } from "./value-confidence";
+import { numbersInOrder, topValues, valuesWithConfidence } from "./value-confidence";
 
 const TIER_ORDER: Record<string, number> = { "Tier 1": 0, "Tier 2": 1, "Tier 3": 2 };
+
+/** "1 · Google keywords, 4 · Live ISQ": the inputs an ISQ used, or those not found for its MCAT. */
+const inputNames = (f: FilterResult["filters"][number], status: "used" | "not_found") =>
+  (f.inputs ?? [])
+    .filter((i) => i.status === status)
+    .map((i) => i.name)
+    .join(", ");
 
 /** Filters as sheet rows, in the same order as the on-screen table (tier, then rank). */
 function filterRows(result: FilterResult) {
@@ -29,6 +36,8 @@ function filterRows(result: FilterResult) {
       "Needs new ISQ": f.needs_new_isq ? "Yes" : "",
       "ISQ note": f.isq_note ?? "",
       Sources: (f.sources ?? []).join(", "),
+      "Inputs used": inputNames(f, "used"),
+      "Inputs not found": inputNames(f, "not_found"),
     }));
 }
 
@@ -278,7 +287,7 @@ const byTier = (r: FilterResult) =>
  * nothing else. Compact: per MCAT its subcategory id and name, its id and name, and each ISQ with its tier (1 or 2) and its own confidence as one
  * letter (`isq_conf`), the values that are shown (its High and Medium ones; an ISQ with none of those, all it has),
  * and their confidence one letter each in `conf` ("HHM": conf[i] belongs to values[i]). Order is the rank, so none
- * is written: ISQs by tier then rank, values best first. One MCAT per line.
+ * is written: ISQs by tier then rank, values best first, numbers smallest first. One MCAT per line.
  */
 export function selectedIsqJson(items: McatResult[]): string {
   const mcats = items.map(({ name, result }) => {
@@ -287,12 +296,13 @@ export function selectedIsqJson(items: McatResult[]): string {
       subcat_name: result.subcat_name ?? null,
       mcat_id: result.mcat_id ?? null,
       mcat_name: result.mcat_name ?? (name || result.category_name || null),
+      ...(result.inputs_not_found ? { inputs_not_found: result.inputs_not_found } : {}),
       isqs: byTier(result)
         // Every Tier 1 ISQ (any confidence) and every Tier 2 High one; Tier 3 and Tier 2 below High never.
         .filter(isShown)
         .map((f) => {
           const level = new Map((f.value_confidence ?? []).map((c) => [c.value, c.level]));
-          const values = (f.selected_values?.length ? f.selected_values : f.values).filter(
+          const values = topValues(f, f.value_confidence).filter(
             (v) => !/^other\b/i.test(v.trim()),
           );
           return {
@@ -301,6 +311,9 @@ export function selectedIsqJson(items: McatResult[]): string {
             isq_conf: f.confidence?.[0] ?? "-",
             values,
             conf: values.map((v) => level.get(v)?.[0] ?? "-").join(""),
+            ...(f.inputs
+              ? { inputs: f.inputs.filter((i) => i.status === "used").map((i) => i.input) }
+              : {}),
           };
         }),
     };
@@ -315,10 +328,13 @@ export function isqJson(items: McatResult[]): string {
     subcat_id: result.subcat_id ?? null,
     subcat_name: result.subcat_name ?? null,
     pmcat: result.pmcat ?? null,
+    inputs: result.inputs ?? null,
+    inputs_not_found: result.inputs_not_found ?? null,
     isqs: byTier(result).map((f) => {
       const conf = new Map((f.value_confidence ?? []).map((v) => [v.value, v]));
       const rangeOf = new Map((f.ranges ?? []).map((r) => [r.value, r]));
       const sizeOf = new Map((f.dimensions?.options ?? []).map((o) => [o.value, o]));
+      const top = new Set(topValues(f, f.value_confidence));
       return {
         name: f.name,
         tier: f.tier,
@@ -332,19 +348,21 @@ export function isqJson(items: McatResult[]): string {
         selected: f.selected ?? null,
         select_note: f.select_note ?? null,
         category_doc_isq: f.doc_isq ?? null,
+        inputs: f.inputs ?? null,
         unit: f.unit ?? null,
         needs_new_isq: Boolean(f.needs_new_isq),
         isq_note: f.isq_note ?? null,
         values: [
-          ...f.values.map((value) => {
+          ...(f.brand_list ? f.values : numbersInOrder(f.values)).map((value) => {
             const r = rangeOf.get(value);
             const size = sizeOf.get(value);
             return {
               value,
               source: conf.get(value)?.source ?? "data",
-              shown: f.selected_values ? f.selected_values.includes(value) : null,
+              shown: f.selected_values ? top.has(value) : null,
               confidence: conf.get(value)?.level ?? null,
               evidence: conf.get(value)?.why ?? null,
+              inputs: conf.get(value)?.inputs ?? null,
               ...(r
                 ? {
                     min: r.min,

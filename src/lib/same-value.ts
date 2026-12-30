@@ -1,4 +1,4 @@
-import { parseQuantity } from "./quantity";
+import { isTemperatureName, parseQuantity } from "./quantity";
 
 /**
  * Two values of one ISQ that are one option written twice (skill 16):
@@ -94,7 +94,8 @@ const NAMES_ISQ = /\b(brands?|makes?|manufacturers?|models?|series|part numbers?
 export function spellingSuspects(isqs: { name: string; values: string[] }[]): SpellingSuspect[] {
   const out: SpellingSuspect[] = [];
   isqs.forEach((q, filter) => {
-    if (NAMES_ISQ.test(q.name)) return;
+    // A temperature's words are spellings of its unit ("Degree C", "DegreeC"), which parseTemperature reads.
+    if (NAMES_ISQ.test(q.name) || isTemperatureName(q.name)) return;
     const words = new Map<string, { word: string; value: string }>();
     for (const value of q.values) {
       if (parseQuantity(value)) continue;

@@ -2,6 +2,7 @@
 import type { FilterRow } from "./filter-gen";
 import { parseSpecAudit, type Json } from "./mcat-context";
 import { measureKind, parseQuantity } from "./quantity";
+import type { BrandCategory } from "./search-brands";
 
 /*
  * The category document (skill 15): per MCAT, the "Buyer Attracting Seller Specs" of its Seller & Buyer Spec
@@ -29,6 +30,10 @@ export interface DocMcat {
   id: string;
   name: string;
   isqs: DocIsq[];
+  /** Brand categories from the MCAT's search cloud (`brand_categories`), in its table's order. */
+  brands?: BrandCategory[];
+  /** These are the MCAT's live ISQs (`isqs`, scripts/fetch-isq.ts), not its spec audit. */
+  live?: boolean;
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -107,6 +112,21 @@ function isqsOf(rows: unknown): DocIsq[] {
   return out;
 }
 
+function brandsOf(rows: unknown): BrandCategory[] {
+  return (Array.isArray(rows) ? rows : []).flatMap((r: any) =>
+    typeof r?.brand === "string" && r.brand.trim()
+      ? [
+          {
+            brand: clean(r.brand),
+            mcat_name: clean(String(r.mcat_name ?? "")),
+            mcat_id: String(r.mcat_id ?? ""),
+            rank: Number(r.rank) || 0,
+          },
+        ]
+      : [],
+  );
+}
+
 let lastParse: { text: string; list: DocMcat[] | null } | null = null;
 
 /**
@@ -133,10 +153,13 @@ export function parseCategoryDoc(text: string): DocMcat[] | null {
     const out: DocMcat[] = [];
     for (const m of items) {
       if (!m || typeof m !== "object") continue;
-      const rows = ISQ_LIST_KEYS.map((k) => m[k]).find((x) => Array.isArray(x));
-      if (!rows) continue;
-      const isqs = isqsOf(rows);
+      const key = ISQ_LIST_KEYS.find((k) => Array.isArray(m[k]));
+      if (!key) continue;
+      const isqs = isqsOf(m[key]);
+      const brands = brandsOf(m.brand_categories);
       out.push({
+        ...(brands.length ? { brands } : {}),
+        ...(key === "isqs" ? { live: true } : {}),
         id: m.mcat_id == null ? "" : String(m.mcat_id).trim(),
         name: clean(String(m.mcat_name ?? "")),
         isqs,
@@ -151,7 +174,7 @@ export function parseCategoryDoc(text: string): DocMcat[] | null {
 }
 
 /** Parts of a document entry that say nothing about how buyers choose: pictures, units, who made it. */
-const NOT_CHOICE = /thumbnail|image|quantity|unit|generated/i;
+const NOT_CHOICE = /thumbnail|image|quantity|unit|generated|brand_categor/i;
 const pick = (o: Record<string, any>, keys: RegExp) => {
   const k = Object.keys(o).find((x) => keys.test(x));
   return k === undefined ? undefined : o[k];

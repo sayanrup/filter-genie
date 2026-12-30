@@ -43,6 +43,11 @@ import {
   DOC_MATCH_SYSTEM,
   FIELD_MAP_SYSTEM,
   LABEL_RETRY_NOTE,
+  NUMBER_CHECK_SYSTEM,
+  VALUE_LISTS_SYSTEM,
+  WORD_VALUES_SYSTEM,
+  buildWordValuesUser,
+  buildValueListsUser,
   SPELLING_SYSTEM,
   TERM_LABEL_SYSTEM,
   TERM_LABEL_SYSTEM_MCAT,
@@ -53,10 +58,23 @@ import {
   type PromptBudget,
   buildDocMatchUser,
   buildFieldMapUser,
+  buildNumberCheckUser,
   buildSpellingUser,
   buildTermLabelUser,
 } from "./prompts";
+import {
+  applyLists,
+  completed,
+  hiddenList,
+  listQuestions,
+  parseLists,
+  problemsOf,
+  type ValueList,
+} from "./value-lists";
+import { applyNumberCheck, numberQuestions, parseNumberCheck } from "./number-check";
+import { applyWordValues, wordQuestions } from "./word-values";
 import { parseRespellings, respell, spellingSuspects, type Respellings } from "./same-value";
+import { countSearches } from "./search-share";
 import type { DimensionSpec, ValueRange } from "./ranges";
 import {
   docContextText,
@@ -69,14 +87,18 @@ import {
   type DocMcat,
 } from "./category-doc";
 import {
+  checkSelection,
   figureUnitOf,
   isExcludedIsq,
   isqsNeedingDoc,
+  promoteBacked,
   PLACE_NAME,
   PRICE_NAME,
   selectIsqs,
+  topUp,
 } from "./select-isqs";
 import type { ContextComparison } from "./compare";
+import { markInputs, type IsqInput, type McatInput } from "./input-usage";
 import {
   MIN_MCAT_KEYWORDS,
   describeKeywordSelection,
@@ -131,11 +153,17 @@ export interface FilterRow {
    * Shown because the MCAT had too few ISQs (skill 15, fillThin): its values come from the live ISQ in input 4
    * ("live") or the category document ("doc"), whatever the model's tier for it was.
    */
-  added_from?: "live" | "doc";
-  /** The values shown for this ISQ, best first: High and Medium only (only High when there are 4 or more). */
+  added_from?: "live" | "doc" | "search";
+  /** Brand filter only: the values that are brand categories in the search cloud, first in `values` (skill 15). */
+  search_brands?: string[];
+  /** Brand filter only: its values were put together from every input that names brands (skill 15). */
+  brand_list?: boolean;
+  /** The values shown for this ISQ, at most 6: High, then Medium, each by fill rate, then keyword share; numbers listed smallest first (topValues). */
   selected_values?: string[];
   /** The category document's ISQ this one used, for thin values or as a measurement's reference. */
   doc_isq?: string;
+  /** Every input for this ISQ: used (and for what), silent on it, or not found for the MCAT. */
+  inputs?: IsqInput[];
   /** A measurement ISQ's one unit ("ft", "sq ft"): every value is written in it. */
   unit?: string;
   /** The resolved evidence keys this filter is linked to (set by attachEvidence, never the model's
@@ -177,6 +205,10 @@ export interface FilterResult {
   subcat_name?: string;
   pmcat?: { id?: string; name: string };
   total_keywords_analyzed?: number;
+  /** Every input: what it held for this MCAT, or that it wasn't found (input-usage.ts). */
+  inputs?: McatInput[];
+  /** The names of the inputs nothing was found in for this MCAT. */
+  inputs_not_found?: string[];
   filters: FilterRow[];
   interaction_rules?: string[];
   blockers?: string[];
@@ -1507,6 +1539,8 @@ export async function runPipeline(
     reasoning: "off" | "low" | "medium",
     reuse: boolean,
     include: SkillId[] = [],
+    /** Judges what is given: the same input should give the same answer. */
+    cold = id === "label" || id === "fields",
   ) => {
     let compact = false;
     const out = await withBudget(
@@ -1518,7 +1552,7 @@ export async function runPipeline(
         if (hit !== undefined) return { data: hit, cached: true, usage: {} as Usage, messages };
         // Labelling and merging sort what is given rather than write anything new: the same input should
         // give the same answer, so they run cold.
-        const temperature = id === "label" || id === "fields" ? { temperature: 0 } : {};
+        const temperature = cold ? { temperature: 0 } : {};
         const res = await chatJson<unknown>(settings, messages, {
           ...opts(maxTokens, reasoning),
           ...temperature,
@@ -1922,9 +1956,13 @@ export async function runPipeline(
       respelt.push(`"${f.name}": ${[...map].map(([a, b]) => `${a} → ${b}`).join(", ")}`);
     }
 
-    const need = doc?.isqs.length ? isqsNeedingDoc(result.filters, evidence) : [];
+    // A Tier 2 or 3 ISQ with 2 values in the spec audit and on 2+ products each goes to Tier 1, before the pairing below.
+    const uiDesign = inputs.uiDesign !== false;
+    const moved = promoteBacked(result.filters, evidence, doc, spelling, uiDesign);
+
+    const need = doc?.isqs.length ? isqsNeedingDoc(result.filters) : [];
     // Measurements are paired with the document in code: by name, or a figure by its unit ("cc"); only the rest
-    // (thin ISQs) need the model.
+    // (text ISQs) need the model.
     const unitOf = (f: FilterRow) => figureUnitOf(f, evidence);
     const sure = doc ? measurementPairs(need, doc, unitOf) : new Map();
     const toAsk = need.filter((f) => !sure.has(f));
@@ -1960,9 +1998,139 @@ export async function runPipeline(
     const pairs = doc ? parseDocPairs(data, need, doc, unitOf) : [];
     const report = selectIsqs(result.filters, evidence, pairs, prep.dims.ranking, live, {
       mcat: mcatName,
+      mcatId: prep.mcat?.id || doc?.id || undefined,
       doc,
       spelling,
+      brands: doc?.brands,
     });
+    report.notes.unshift(...moved);
+
+    // The lists of numbers, doors and temperatures are written by the model (skill 18); code checks each one.
+    const lists = listQuestions(result.filters, evidence);
+    if (lists.length) {
+      try {
+        const good: ValueList[] = [];
+        let left = lists;
+        let problems: string[] = [];
+        for (let turn = 0; turn < 3 && left.length; turn++) {
+          const asked = left;
+          const again = problems.length
+            ? `\n\nYour last answer broke these rules. Answer again for the attributes above:\n${problems.map((x) => `- ${x}`).join("\n")}`
+            : "";
+          const out = await ask(
+            "select",
+            "4 · Numeric ISQs — write their value lists",
+            () => [
+              { role: "system", content: VALUE_LISTS_SYSTEM },
+              {
+                role: "user",
+                content: buildValueListsUser(mcatName, asked, live, doc) + again,
+              },
+            ],
+            2500,
+            "off",
+            reuse,
+            [],
+            true,
+          );
+          stepUsage = addUsage(stepUsage, out.usage);
+          stepCalls += out.cached ? 0 : 1;
+          const answer = parseLists(out.data, asked) ?? [];
+          problems = [];
+          left = [];
+          for (const q of asked) {
+            const mine = answer.filter((l) => l.filter === q.filter);
+            const wrong = mine.length
+              ? mine.flatMap((l) => problemsOf(l, q, live, doc, turn === 2))
+              : [`"${q.filter.name}": no answer.`];
+            if (wrong.length) {
+              problems.push(...wrong);
+              left.push(q);
+            } else good.push(...(turn === 2 ? mine.map((l) => completed(l, q)) : mine));
+          }
+        }
+        good.push(...left.flatMap((q) => hiddenList(q.filter)));
+        report.notes.push(
+          ...applyLists(result.filters, good, lists, evidence.listing).map(
+            (x) => `AI value list: ${x}`,
+          ),
+        );
+        report.notes.push(...topUp(result.filters, evidence, live, doc, mcatName));
+        warnings.push(...problems.map((x) => `AI value list not used: ${x}`));
+        report.selected = result.filters.filter((f) => f.selected).length;
+        report.total = result.filters.length;
+        report.failed = checkSelection(result.filters);
+      } catch (err) {
+        if ((err as Error).name === "AbortError") throw err;
+        warnings.push(
+          `AI value lists: the call failed (${(err as Error).message}), so the values are as code picked them.`,
+        );
+      }
+    }
+
+    // Last, the numbers themselves (skill 17): the model names those that make no sense, code removes them.
+    const questions = numberQuestions(result.filters);
+    if (questions.length) {
+      try {
+        const out = await ask(
+          "select",
+          "4 · Numeric values — which make no sense",
+          () => [
+            { role: "system", content: NUMBER_CHECK_SYSTEM },
+            { role: "user", content: buildNumberCheckUser(mcatName, questions) },
+          ],
+          900,
+          "off",
+          reuse,
+          [],
+          true,
+        );
+        stepUsage = addUsage(stepUsage, out.usage);
+        stepCalls += out.cached ? 0 : 1;
+        const checked = applyNumberCheck(parseNumberCheck(out.data, questions));
+        report.notes.push(...checked.notes.map((x) => `AI number check: ${x}`));
+        warnings.push(...checked.warnings.map((x) => `AI number check: ${x}`));
+        if (checked.notes.length) report.failed = checkSelection(result.filters);
+      } catch (err) {
+        if ((err as Error).name === "AbortError") throw err;
+        warnings.push(
+          `AI number check: the call failed (${(err as Error).message}), so no number was removed.`,
+        );
+      }
+    }
+
+    // Then the words (skill 19): values that are one choice, that don't belong.
+    const wordy = wordQuestions(result.filters);
+    if (wordy.length) {
+      try {
+        const out = await ask(
+          "select",
+          "4 · Word values — one choice each",
+          () => [
+            { role: "system", content: WORD_VALUES_SYSTEM },
+            { role: "user", content: buildWordValuesUser(mcatName, wordy) },
+          ],
+          900,
+          "off",
+          reuse,
+          [],
+          true,
+        );
+        stepUsage = addUsage(stepUsage, out.usage);
+        stepCalls += out.cached ? 0 : 1;
+        const cleaned = applyWordValues(out.data, wordy, evidence.listing);
+        report.notes.push(...cleaned.notes.map((x) => `AI word check: ${x}`));
+        warnings.push(...cleaned.warnings.map((x) => `AI word check: ${x}`));
+      } catch (err) {
+        if ((err as Error).name === "AbortError") throw err;
+        warnings.push(
+          `AI word check: the call failed (${(err as Error).message}), so no word value was changed.`,
+        );
+      }
+    }
+    // The lists are final: every value's keyword share is counted from the searches themselves.
+    report.notes.push(...countSearches(result.filters, evidence));
+    report.failed = checkSelection(result.filters);
     warnings.push(...report.warnings, ...report.failed.map((x) => `Check failed: ${x}`));
     const shown = result.filters.filter((f) => f.selected);
     step("select", report.failed.length ? "error" : "done", {
@@ -1973,6 +2141,7 @@ export async function runPipeline(
       stats: [
         { label: "ISQs shown", value: report.selected },
         { label: "not shown", value: report.total - report.selected },
+        { label: "moved to Tier 1", value: moved.length },
         {
           label: "values shown",
           value: shown.reduce((n, f) => n + (f.selected_values?.length ?? 0), 0),
@@ -2030,6 +2199,13 @@ export async function runPipeline(
     );
   }
   result.total_keywords_analyzed = kwCount;
+  markInputs(result, {
+    evidence,
+    doc,
+    live,
+    selection: prep.mcat?.keywordSelection,
+    products: listing?.count ?? prep.flatListings.length,
+  });
   return { result, evidence, warnings, usage, calls, prompts };
 }
 

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { FilterResult, FilterRow } from "@/lib/filter-gen";
+import { topValues } from "@/lib/value-confidence";
 
 type Device = "desktop" | "mobile";
 
@@ -362,7 +363,7 @@ export function SearchPreview({
                       <span className="label-caps ml-auto">{f.tier}</span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {(f.values ?? []).slice(0, 12).map((v) => {
+                      {topValues(f, f.value_confidence).map((v) => {
                         const on = (selections[f.name] ?? []).includes(v);
                         return (
                           <button

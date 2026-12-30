@@ -19,7 +19,7 @@ synonyms, which filters matter and why.
 | 2   | Internal search keywords  | Site-search report: keyword, pageviews, enquiries, calls, CTR                                     |
 | 3   | Category context document | Buyer/seller notes, spec audits, or the category document JSON (MCATs with their ISQs and values) |
 | 4   | Spec importance ranking   | The category manager's ranked specs, or live ISQs as JSON                                         |
-| 5   | Product listings          | JSON / CSV / XLSX export, nested ISQ spec arrays allowed                                          |
+| 5   | Product listings          | JSON / CSV / XLSX export, nested ISQ spec arrays allowed; several top-28 files can be picked      |
 
 **Outputs:** a filter table (tier, rank, name, options, confidence, rationale, coverage %, fill %), a
 High / Medium / Low confidence on every value, the final selected ISQs and values, a demo search page,
@@ -337,6 +337,8 @@ No repair call is made.
    `needs_new_isq`.
 4. **Value confidence.** High at 20% or more of the dimension's demand or of the spec's filled listings,
    Medium at 5%, else Low. A listing share counts for High only on 3 or more listings.
+   Last of all, a value on none of the MCAT's products (0% fill rate) is made Low, for every ISQ, Brand too.
+   A size with a height also counts on products that give only that length and width, and is levelled on them.
 
 **Output:** the final filter table. Every fix is listed under warnings as "Auto-fixed: …", so nothing
 changes silently.
@@ -355,12 +357,14 @@ document only for measurements and thin ISQs.
 2. **The model call** (only if something is left): system prompt = `base.md` + skill 15; user message has
    `ISQS` and `DOCUMENT_ISQS` blocks. It returns `{"matches": [{isq, doc, values: {ours: theirs}}]}`.
    `parseDocPairs()` re-checks each pair. If the call fails, identical names and values are still paired.
-3. **Clean values.** Measurements take one unit and one shape (the document's values when paired).
+3. **Clean values.** Measurements take one unit and one shape (the document's values when paired). Temperatures are read in any
+   spelling and written as `-22 to -18 °C`; every other number gets one unit spelling, and overlapping values go.
    Duplicates merge by meaning (`MS` = `Mild Steel`, `Aluminum` = `Aluminium`); junk such as `Other` or
    `As per requirement` goes. Thin ISQs get up to 3 values from listings or the document. Text ISQs drop
    values that don't belong (the MCAT's own name, figures among words).
-4. **Pick what is shown.** Values: High and Medium only; with 3 or more High, only High; numbers listed
-   smallest first. ISQs: every Tier 1 and every Tier 2 High; never Tier 3, Price or Location; at least 3 per
+4. **Pick what is shown.** Before all of this, a Tier 2 or Tier 3 ISQ with at least 2 values in both the spec
+   audit and the product JSON, each on 2 or more products, moves to Tier 1 (`promoteBacked()`). Values: the top 6, High first, then Medium, each by fill rate and then by keyword
+   share; Brand too. Values with numbers are then listed from smallest to largest, before those without; the 6 stay the same. ISQs: every Tier 1 and every Tier 2 High; never Tier 3, Price or Location; at least 3 per
    MCAT, topped up from live ISQs then the document. The ranking breaks ties only.
 5. **Final check.** `checkSelection()` verifies every rule again. A failure becomes a "Check failed"
    warning and marks the step as an error.
@@ -464,6 +468,7 @@ extend the pipeline:
 | Evidence A / B / C / D    | Keyword demand / category context / spec ranking / listing spec profile.                                                |
 | Dimension                 | A filterable attribute buyers type into search, with values (Material: Steel, Wood).                                    |
 | Coverage                  | % of a source's keyword demand whose keywords state the dimension.                                                      |
+| Keyword share             | % of an ISQ's searches that name a value, counted by code once the lists are final; a search counts once for a value (`search-share.ts`). |
 | Top-value share           | % of a dimension's demand held by its biggest value; low means buyers split across options.                             |
 | Generic share             | % of demand from keywords with no qualifier at all.                                                                     |
 | Fill %                    | % of listings that fill a spec. 60% or more is ready; under 30% needs ISQ work.                                         |

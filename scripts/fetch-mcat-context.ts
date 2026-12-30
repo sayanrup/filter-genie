@@ -72,6 +72,7 @@ const forUpload = (e: Entry): Entry => ({
   mcat_id: e["mcat_id"] ?? null,
   ...(e["pmcat"] != null ? { pmcat: e["pmcat"] } : {}),
   ...(e["listings"] != null ? { listings: e["listings"] } : {}),
+  ...(e["brand_categories"] != null ? { brand_categories: e["brand_categories"] } : {}),
   isq: e["buyer_attracting_seller_specs"] ?? [],
 });
 
@@ -99,7 +100,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function fetchOne(w: Wanted): Promise<Entry> {
   for (let attempt = 1; ; attempt++) {
     try {
-      const { audit } = await fetchMcatContext(w.id, AbortSignal.timeout(TIMEOUT_MS));
+      const { audit, brands } = await fetchMcatContext(w.id, AbortSignal.timeout(TIMEOUT_MS));
       const { mcat_id, subcat_id, mcat_name, ...sections } = audit;
       return {
         mcat_name: mcat_name ?? w.name ?? null,
@@ -108,6 +109,7 @@ async function fetchOne(w: Wanted): Promise<Entry> {
         ...(w.pmcat ? { pmcat: w.pmcat } : {}),
         ...(w.listings != null ? { listings: w.listings } : {}),
         ...sections,
+        brand_categories: brands.map((b) => ({ ...b })),
       };
     } catch (e) {
       if (e instanceof McatApiError || attempt === TRIES) throw e;

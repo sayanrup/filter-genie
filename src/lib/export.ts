@@ -67,6 +67,17 @@ export function buildMarkdown(opts: {
 
   if (filters.some((f) => f.value_confidence?.length)) md += `\n_${VALUE_CONFIDENCE_RULE}_\n`;
 
+  if (result.inputs) {
+    md += `\n## Inputs for this MCAT\n\n| Input | Found | What it held | Share of shown values |\n|---|---|---|---|\n`;
+    for (const i of result.inputs)
+      md += `| ${i.name} | ${i.found ? "Yes" : "**Not found**"} | ${mdCell(i.note)} | ${i.share_pct}% |\n`;
+    for (const f of filters.filter((x) => x.inputs)) {
+      const used = f.inputs!.filter((i) => i.status === "used");
+      md += `\n- **${f.name}** — ${used.map((i) => `${i.name} (${i.note})`).join("; ") || "no input; suggested by the model"}`;
+    }
+    md += "\n";
+  }
+
   const numeric = filters.filter((f) => f.ranges?.length || f.dimensions);
   if (numeric.length) {
     md += `\n## Numeric ranges (lower – upper)\n\n`;

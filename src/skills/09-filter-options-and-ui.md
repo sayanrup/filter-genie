@@ -4,7 +4,7 @@ How each filter's option list and UI control are built. **This used to be a prom
 wrote out 4–10 option strings and picked a UI pattern per filter.** That's now done in code from the
 same evidence (A's dimension values, D's listing values, price quartiles), because code can only
 ever copy or bucket values it already has, so asking a model to retype them added output tokens
-and latency for no judgement gained. The model still decides *which filters exist*, at which tier
+and latency for no judgement gained. The model still decides _which filters exist_, at which tier
 and why (skill 08) — it just no longer authors their option lists.
 
 - **Layer:** code (deterministic) — no prompt section; left out of the master prompt entirely
@@ -25,7 +25,8 @@ and their confidence are unchanged.
 Each value carries High / Medium / Low, shown on the value itself in the Values column and exported as
 `House (High)`. It is computed in code (`valueConfidence()`) from the largest share of the linked
 dimension's keyword demand or of the linked listing spec's filled listings that the value holds:
-High ≥ 20%, Medium ≥ 5%, Low below that or not seen in the data. "Other" gets none. It is stored on the
+High ≥ 20%, Medium ≥ 5%, Low below that or not seen in the data. A value on none of the MCAT's products (0% fill
+rate) ends up Low whatever its demand (`lowerUnlisted()`, skill 15). "Other" gets none. It is stored on the
 filter as `value_confidence`, so a saved result keeps it without its evidence. The filter-level
 `confidence` (the model's judgement of the whole filter) is separate and stays in its own column.
 

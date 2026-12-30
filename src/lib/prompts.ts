@@ -16,7 +16,10 @@ import { composeSystemPrompt, MCAT_SKILLS } from "@/skills";
 import { describeKeywordSelection, nameTokens, type McatScope } from "./mcats";
 import type { FilterRow } from "./filter-gen";
 import type { DocMcat } from "./category-doc";
+import type { NumberQuestion } from "./number-check";
 import type { SpellingSuspect } from "./same-value";
+import type { ListQuestion } from "./value-lists";
+import type { WordQuestion } from "./word-values";
 
 /*
  * System prompts are assembled from the skill docs in src/skills (base.md + one .md per layer).
@@ -433,6 +436,66 @@ export function buildSpellingUser(mcatName: string, suspects: SpellingSuspect[])
     (s, i) => `${i + 1}. [${s.isq}] "${s.a}" (in "${s.aIn}") / "${s.b}" (in "${s.bIn}")`,
   );
   return [`MCAT: ${mcatName}`, block("PAIRS", lines.join("\n"))].join("\n");
+}
+
+// ───────────────────────────── 5 · value lists of numeric ISQs ─────────────────────────────
+
+export const VALUE_LISTS_SYSTEM = composeSystemPrompt("lists");
+
+/** The ISQs whose values the model writes (skill 18), what the data has for each, and the two reference lists. */
+export function buildValueListsUser(
+  mcatName: string,
+  questions: ListQuestion[],
+  live: DocMcat | null,
+  doc: DocMcat | null,
+) {
+  const isqs = questions.map(({ filter, data }, i) => {
+    const specs = [...new Set(data.map((d) => d.spec))].map((spec) => {
+      const lines = data
+        .filter((d) => d.spec === spec)
+        .map((d) => {
+          const searched = Math.max(0, ...Object.values(d.searches));
+          return `${d.id}. ${d.value} [${d.products ? d.products : `${searched}%`}]`;
+        });
+      return `   DATA ${spec}: ${lines.join(" · ")}`;
+    });
+    const current = filter.selected ? (filter.selected_values ?? []).join(" | ") : "none";
+    return [`${i + 1}. ${filter.name}`, `   CURRENT: ${current}`, ...specs].join("\n");
+  });
+  const reference = (list: DocMcat | null) =>
+    (list?.isqs ?? []).map((q) => `${q.name}: ${q.values.join(" | ")}`).join("\n") || "(none)";
+  return [
+    `PRODUCT: ${mcatName}`,
+    block("ATTRIBUTES", isqs.join("\n")),
+    block("LIVE ISQS", reference(live)),
+    block("CONTEXT ISQS", reference(doc)),
+  ].join("\n");
+}
+
+// ───────────────────────────── 6 · numbers that make no sense ─────────────────────────────
+
+export const NUMBER_CHECK_SYSTEM = composeSystemPrompt("numbers");
+
+/** The numeric ISQs that are shown (skill 17), each value with how many products have it. */
+export function buildNumberCheckUser(mcatName: string, questions: NumberQuestion[]) {
+  const lines = questions.map(
+    ({ filter, values }, i) =>
+      `${i + 1}. ${filter.name}: ${values.map((v) => (v.products === null ? v.value : `${v.value} [${v.products}]`)).join(" | ")}`,
+  );
+  return [`PRODUCT: ${mcatName}`, block("ISQS", lines.join("\n"))].join("\n");
+}
+
+// ───────────────────────────── 7 · word values ─────────────────────────────
+
+export const WORD_VALUES_SYSTEM = composeSystemPrompt("words");
+
+/** The word ISQs that are shown (skill 19), each value with how many products have it. */
+export function buildWordValuesUser(mcatName: string, questions: WordQuestion[]) {
+  const lines = questions.map(
+    ({ filter, values }, i) =>
+      `${i + 1}. ${filter.name}: ${values.map((v) => `${v.value} [${v.products}]`).join(" | ")}`,
+  );
+  return [`PRODUCT: ${mcatName}`, block("ISQS", lines.join("\n"))].join("\n");
 }
 
 // ───────────────────────────── 3 · master filter-design prompt ─────────────────────────────

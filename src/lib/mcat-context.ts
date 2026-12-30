@@ -6,6 +6,8 @@
  * `/api/mcat-context` fetches it on the app's server instead.
  */
 
+import { brandCategoriesOf, type BrandCategory } from "./search-brands";
+
 export const MCAT_CONTEXT_API = "http://glrapi.imutils.com/r/product/mcatskillcontext";
 export const SPEC_AUDIT_FILE = "seller_and_buyer_spec_audit.md";
 
@@ -46,6 +48,8 @@ export interface McatContext {
   audit: SpecAudit;
   /** The audit as it came, minus the glossary — what goes into the category context input. */
   markdown: string;
+  /** The brands that have their own category in the MCAT's search cloud (the Searchable table). */
+  brands: BrandCategory[];
 }
 
 /** Columns and bold fields that hold comma-separated lists. */
@@ -79,7 +83,7 @@ export async function fetchContextFiles(
 }
 
 /** The Seller & Buyer Spec Audit out of an MCAT's files, or null when it has none. */
-export function specAuditOf(context: ContextFiles): McatContext | null {
+export function specAuditOf(context: ContextFiles): Omit<McatContext, "brands"> | null {
   const textOf = (fileName: string) => {
     const data = context.files.find((f) => f.fileName === fileName)?.data;
     return typeof data === "string" ? data : null;
@@ -105,9 +109,22 @@ export function specAuditOf(context: ContextFiles): McatContext | null {
 }
 
 export async function fetchMcatContext(mcatId: string, signal?: AbortSignal): Promise<McatContext> {
-  const context = specAuditOf(await fetchContextFiles(mcatId, signal));
-  if (!context) throw new McatApiError(`MCAT ${mcatId} has no ${SPEC_AUDIT_FILE}`);
-  return context;
+  const files = await fetchContextFiles(mcatId, signal);
+  const context = specAuditOf(files);
+  const brands = brandCategoriesOf(files);
+  if (context) return { ...context, brands };
+  if (!brands.length) throw new McatApiError(`MCAT ${mcatId} has no ${SPEC_AUDIT_FILE}`);
+  // No audit, but there are brands to carry: an entry with no specs.
+  return {
+    audit: {
+      mcat_id: files.mcat_id,
+      subcat_id: files.subcat_id,
+      mcat_name: null,
+      buyer_attracting_seller_specs: [],
+    },
+    markdown: "",
+    brands,
+  };
 }
 
 /**

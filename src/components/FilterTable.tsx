@@ -1,8 +1,15 @@
 import { useState } from "react";
 import { FilterDetailRow } from "@/components/FilterDetail";
 import { resultHasDesign } from "@/lib/compare";
-import { VALUE_CONFIDENCE_RULE, confidenceOf } from "@/lib/value-confidence";
+import { BRAND_CONFIDENCE_RULE } from "@/lib/search-brands";
+import {
+  VALUE_CONFIDENCE_RULE,
+  confidenceOf,
+  numbersInOrder,
+  topValues,
+} from "@/lib/value-confidence";
 import type { Evidence, FilterResult } from "@/lib/filter-gen";
+import type { IsqInput } from "@/lib/input-usage";
 import { isShown } from "@/lib/select-isqs";
 import {
   axisMatchText,
@@ -150,13 +157,6 @@ const isOther = (v: string) => /^other/i.test(v.trim());
  * A filter's values for display, most confident first (High, Medium, Low), "Other" last, and the
  * options without a confidence after the measured ones. Ties keep the order they came in (demand).
  */
-/** When the select step ran: the values it shows first, in its order, then the ones it left out. */
-function shownFirst(ordered: string[], selected: string[] | undefined) {
-  if (!selected) return ordered;
-  const shown = new Set(selected);
-  return [...selected.filter((v) => ordered.includes(v)), ...ordered.filter((v) => !shown.has(v))];
-}
-
 function orderedValues(
   values: string[],
   level: (v: string) => keyof typeof LEVEL_RANK | undefined,
@@ -182,6 +182,51 @@ function orderedByRange(
   });
 }
 
+/** The inputs this MCAT had, each with what it held; one that wasn't found is said so first. */
+function McatInputs({ result }: { result: FilterResult }) {
+  if (!result.inputs) return null;
+  const missing = result.inputs.filter((i) => !i.found);
+  return (
+    <div className="border-b border-border px-3 py-2 text-xs">
+      {missing.length ? (
+        <p className="mb-1.5 rounded-md bg-danger-soft px-2.5 py-1.5 text-foreground">
+          <strong className="text-destructive">Not found for this MCAT:</strong>{" "}
+          {missing.map((i) => `${i.name} (${i.note})`).join("; ")}
+        </p>
+      ) : null}
+      <p className="text-muted-foreground">
+        <strong className="text-foreground">Inputs found:</strong>{" "}
+        {result.inputs
+          .filter((i) => i.found)
+          .map((i) => `${i.name} (${i.count.toLocaleString("en-IN")})`)
+          .join(", ") || "none"}
+      </p>
+    </div>
+  );
+}
+
+/** Which inputs an ISQ came from, under its name; hover for what each one gave. */
+function IsqInputs({ inputs }: { inputs: IsqInput[] }) {
+  const list = (status: IsqInput["status"]) => inputs.filter((i) => i.status === status);
+  const used = list("used");
+  const missing = list("not_found");
+  return (
+    <div className="mt-1.5 max-w-64 text-[10px] leading-snug">
+      <div title={used.map((i) => `${i.name}: ${i.note}`).join("\n")}>
+        <span className="font-semibold">Inputs used:</span>{" "}
+        <span className="text-muted-foreground">
+          {used.map((i) => i.name).join(", ") || "none, suggested by the model"}
+        </span>
+      </div>
+      {missing.length ? (
+        <div className="text-destructive" title={missing.map((i) => i.note).join("\n")}>
+          Not found: {missing.map((i) => i.name).join(", ")}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** The ranked filter table (click a row for its full reasoning), plus interaction rules and blockers. */
 export function FilterTable({
   result,
@@ -194,12 +239,14 @@ export function FilterTable({
 }) {
   const [expandedFilter, setExpandedFilter] = useState<string | null>(null);
   const [rangeOpen, setRangeOpen] = useState<Record<string, boolean>>({});
+  const [moreOpen, setMoreOpen] = useState<Record<string, boolean>>({});
   // ISQs the select step left out (skill 15) stay hidden until asked for.
   const [showLeftOut, setShowLeftOut] = useState(false);
   // Shown = every Tier 1 ISQ and every Tier 2 High one (isShown); the rest stay hidden until asked for.
   const leftOutCount = result.filters.filter((f) => !isShown(f)).length;
   return (
     <div className="panel overflow-x-auto">
+      <McatInputs result={result} />
       {leftOutCount ? (
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
           <span>
@@ -251,10 +298,10 @@ export function FilterTable({
               const vc = confidenceOf(f, evidence);
               const levelOf = new Map((vc ?? []).map((v) => [v.value, v]));
               const rangeOf = new Map((f.ranges ?? []).map((r) => [r.value, r]));
-              // Values the select step left out (Low, or Medium beside 3+ High) are shown muted.
-              const leftOut = new Set(
-                f.selected_values ? f.values.filter((v) => !f.selected_values!.includes(v)) : [],
-              );
+              // The top values are shown; the rest open with "+N more", muted.
+              const top = topValues(f, vc);
+              const leftOut = new Set(f.values.filter((v) => !top.includes(v)));
+              const allOpen = Boolean(moreOpen[key]);
               // A numeric filter shows one range in its Values cell; a click opens each option's own range.
               const whole = overallRange(f.ranges);
               const rangesShown = Boolean(rangeOpen[key]);
@@ -320,6 +367,7 @@ export function FilterTable({
                         Category document: {f.doc_isq}
                       </div>
                     ) : null}
+                    {f.inputs ? <IsqInputs inputs={f.inputs} /> : null}
                     {f.needs_new_isq ? (
                       <div className="mt-1 text-[10px] text-destructive">
                         ⚠ {f.isq_note || "Needs a new listing field"}
@@ -396,44 +444,54 @@ export function FilterTable({
                       </>
                     ) : (
                       <div className="flex flex-wrap gap-1.5">
-                        {shownFirst(
-                          orderedValues(f.values, (v) => levelOf.get(v)?.level),
-                          f.selected_values,
-                        )
-                          .slice(0, 15)
-                          .map((v, vi) => {
-                            const c = levelOf.get(v);
-                            return (
-                              <span
-                                key={`${v}-${vi}`}
-                                title={c?.why}
-                                className={`inline-flex items-stretch overflow-hidden rounded-md border border-border bg-card text-[11px] leading-none shadow-sm ${
-                                  c ? `border-l-[3px] ${CHIP_ACCENT[c.level]}` : ""
-                                } ${leftOut.has(v) ? "border-dashed opacity-45" : ""}`}
-                              >
-                                <span className="px-2 py-1.5 font-medium">{v}</span>
-                                {rangeOf.has(v) ? (
-                                  <span
-                                    title="Lower and upper bound of this option, for searching by number"
-                                    className="flex items-center border-l border-border bg-secondary/60 px-1.5 font-mono text-[9px] text-muted-foreground"
-                                  >
-                                    {rangeText(rangeOf.get(v)!)}
-                                  </span>
-                                ) : null}
-                                {c ? (
-                                  <span
-                                    className={`flex items-center border-l border-border px-1.5 text-[9px] font-bold uppercase tracking-wider ${LEVEL_CLS[c.level]}`}
-                                  >
-                                    {c.level}
-                                  </span>
-                                ) : null}
-                              </span>
-                            );
-                          })}
-                        {f.values.length > 15 ? (
-                          <span className="rounded-md border border-dashed border-border px-2 py-1.5 text-[11px] leading-none text-muted-foreground">
-                            +{f.values.length - 15} more
-                          </span>
+                        {[
+                          ...top,
+                          ...(allOpen
+                            ? numbersInOrder(
+                                orderedValues([...leftOut], (v) => levelOf.get(v)?.level),
+                              )
+                            : []),
+                        ].map((v, vi) => {
+                          const c = levelOf.get(v);
+                          return (
+                            <span
+                              key={`${v}-${vi}`}
+                              title={c?.why}
+                              className={`inline-flex items-stretch overflow-hidden rounded-md border border-border bg-card text-[11px] leading-none shadow-sm ${
+                                c ? `border-l-[3px] ${CHIP_ACCENT[c.level]}` : ""
+                              } ${leftOut.has(v) ? "border-dashed opacity-45" : ""}`}
+                            >
+                              <span className="px-2 py-1.5 font-medium">{v}</span>
+                              {rangeOf.has(v) ? (
+                                <span
+                                  title="Lower and upper bound of this option, for searching by number"
+                                  className="flex items-center border-l border-border bg-secondary/60 px-1.5 font-mono text-[9px] text-muted-foreground"
+                                >
+                                  {rangeText(rangeOf.get(v)!)}
+                                </span>
+                              ) : null}
+                              {c ? (
+                                <span
+                                  className={`flex items-center border-l border-border px-1.5 text-[9px] font-bold uppercase tracking-wider ${LEVEL_CLS[c.level]}`}
+                                >
+                                  {c.level}
+                                </span>
+                              ) : null}
+                            </span>
+                          );
+                        })}
+                        {leftOut.size ? (
+                          <button
+                            type="button"
+                            aria-expanded={allOpen}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMoreOpen((o) => ({ ...o, [key]: !allOpen }));
+                            }}
+                            className="rounded-md border border-dashed border-border px-2 py-1.5 text-[11px] leading-none text-muted-foreground hover:text-foreground"
+                          >
+                            {allOpen ? "Show less" : `+${leftOut.size} more`}
+                          </button>
                         ) : null}
                       </div>
                     )}
@@ -492,6 +550,18 @@ export function FilterTable({
       {result.filters.some((f) => confidenceOf(f, evidence)?.length) ? (
         <p className="border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
           {VALUE_CONFIDENCE_RULE}
+          {result.filters.some((f) => f.brand_list) ? (
+            <span className="mt-1 block">{BRAND_CONFIDENCE_RULE}</span>
+          ) : null}
+          {result.filters.flatMap((f) =>
+            (f.value_confidence ?? [])
+              .filter((v) => v.set_by_hand)
+              .map((v) => (
+                <span key={`${f.name}-${v.value}`} className="mt-1 block">
+                  {f.name}: {v.value} is set to {v.level} by hand, not by these rules.
+                </span>
+              )),
+          )}
         </p>
       ) : null}
 
