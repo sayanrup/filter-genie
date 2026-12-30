@@ -2,7 +2,7 @@ import * as XLSX from "xlsx";
 import type { ContextComparison } from "./compare";
 import type { FilterResult } from "./filter-gen";
 import { filterRangeText, sizeText } from "./ranges";
-import { isShown } from "./select-isqs";
+import { hasNothingToShow, isShown } from "./select-isqs";
 import { numbersInOrder, topValues, valuesWithConfidence } from "./value-confidence";
 
 const TIER_ORDER: Record<string, number> = { "Tier 1": 0, "Tier 2": 1, "Tier 3": 2 };
@@ -283,14 +283,16 @@ const byTier = (r: FilterResult) =>
  * are in `values` too, with `source: "ai_suggested"` and no confidence (they aren't on any listing yet).
  */
 /**
- * The shown ISQs only (skill 15, isShown): every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one, and
+ * The shown ISQs only (skill 15, isShown): every Tier 1 High or Medium ISQ and every Tier 2 High one, and
  * nothing else. Compact: per MCAT its subcategory id and name, its id and name, and each ISQ with its tier (1 or 2) and its own confidence as one
  * letter (`isq_conf`), the values that are shown (its High and Medium ones; an ISQ with none of those, all it has),
  * and their confidence one letter each in `conf` ("HHM": conf[i] belongs to values[i]). Order is the rank, so none
- * is written: ISQs by tier then rank, values best first, numbers smallest first. One MCAT per line.
+ * is written: ISQs by tier then rank, values best first, numbers smallest first. One MCAT per line; one with no ISQ
+ * to show is left out.
  */
 export function selectedIsqJson(items: McatResult[]): string {
-  const mcats = items.map(({ name, result }) => {
+  const shown = items.filter(({ result }) => !hasNothingToShow(result.filters));
+  const mcats = shown.map(({ name, result }) => {
     return {
       subcat_id: result.subcat_id ?? null,
       subcat_name: result.subcat_name ?? null,
@@ -298,7 +300,7 @@ export function selectedIsqJson(items: McatResult[]): string {
       mcat_name: result.mcat_name ?? (name || result.category_name || null),
       ...(result.inputs_not_found ? { inputs_not_found: result.inputs_not_found } : {}),
       isqs: byTier(result)
-        // Every Tier 1 ISQ (any confidence) and every Tier 2 High one; Tier 3 and Tier 2 below High never.
+        // Every Tier 1 High or Medium ISQ and every Tier 2 High one; Tier 3, Tier 2 below High and Tier 1 Low never.
         .filter(isShown)
         .map((f) => {
           const level = new Map((f.value_confidence ?? []).map((c) => [c.value, c.level]));

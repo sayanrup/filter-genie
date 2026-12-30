@@ -64,6 +64,7 @@ import {
 } from "./prompts";
 import {
   applyLists,
+  settled,
   completed,
   hiddenList,
   listQuestions,
@@ -75,6 +76,7 @@ import { applyNumberCheck, numberQuestions, parseNumberCheck } from "./number-ch
 import { applyWordValues, wordQuestions } from "./word-values";
 import { parseRespellings, respell, spellingSuspects, type Respellings } from "./same-value";
 import { countSearches } from "./search-share";
+import { applyShowRules } from "./show-rules";
 import type { DimensionSpec, ValueRange } from "./ranges";
 import {
   docContextText,
@@ -144,7 +146,7 @@ export interface FilterRow {
    */
   ai_values?: string[];
   /**
-   * Skill 15: whether this ISQ is finally shown (Tier 1 at any confidence, Tier 2 only when High, at least
+   * Skill 15: whether this ISQ is finally shown (Tier 1 when High or Medium, Tier 2 only when High, at least
    * two High / Medium values, …), and when it isn't, why. Absent on results from before that step.
    */
   selected?: boolean;
@@ -426,7 +428,7 @@ export const INITIAL_STEPS: Step[] = [
     id: "select",
     label: "Select ISQs & values",
     description:
-      "Cleans measurements to one unit and one count of numbers (from the category document when the data's own are poor), removes duplicate values, tops up thin ISQs from the document, keeps only High / Medium values, then picks the ISQs: Tier 1, and Tier 2 only when High. A final check verifies every rule.",
+      "Cleans measurements to one unit and one count of numbers (from the category document when the data's own are poor), removes duplicate values, tops up thin ISQs from the document, keeps only High / Medium values, then picks the ISQs: Tier 1 when High or Medium, and Tier 2 only when High. A final check verifies every rule.",
     status: "pending",
   },
 ];
@@ -2039,7 +2041,8 @@ export async function runPipeline(
           problems = [];
           left = [];
           for (const q of asked) {
-            const mine = answer.filter((l) => l.filter === q.filter);
+            const given = answer.filter((l) => l.filter === q.filter);
+            const mine = turn === 2 ? given.map(settled) : given;
             const wrong = mine.length
               ? mine.flatMap((l) => problemsOf(l, q, live, doc, turn === 2))
               : [`"${q.filter.name}": no answer.`];
@@ -2118,7 +2121,7 @@ export async function runPipeline(
         );
         stepUsage = addUsage(stepUsage, out.usage);
         stepCalls += out.cached ? 0 : 1;
-        const cleaned = applyWordValues(out.data, wordy, evidence.listing);
+        const cleaned = applyWordValues(out.data, wordy, evidence.listing, mcatName);
         report.notes.push(...cleaned.notes.map((x) => `AI word check: ${x}`));
         warnings.push(...cleaned.warnings.map((x) => `AI word check: ${x}`));
       } catch (err) {
@@ -2130,6 +2133,11 @@ export async function runPipeline(
     }
     // The lists are final: every value's keyword share is counted from the searches themselves.
     report.notes.push(...countSearches(result.filters, evidence));
+    // Last of all, on the final counts: which values are High, and which ISQs help no buyer choose.
+    report.notes.push(
+      ...applyShowRules(result.filters, { products: evidence.listing?.count ?? 0, live }),
+    );
+    report.selected = result.filters.filter((f) => f.selected).length;
     report.failed = checkSelection(result.filters);
     warnings.push(...report.warnings, ...report.failed.map((x) => `Check failed: ${x}`));
     const shown = result.filters.filter((f) => f.selected);

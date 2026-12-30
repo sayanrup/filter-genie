@@ -36,6 +36,8 @@ export interface ValueConfidence {
   lifted?: boolean;
   /** Checked against the category document (skill 15): true when it lists this value. */
   in_doc?: boolean;
+  /** The live ISQ (input 4, the buyer form) lists this value under the same ISQ, and it is on a product. */
+  in_live?: boolean;
   /** A size counted on products by its length and width, where one side gives no height (holdsSize). */
   by_size?: boolean;
   /** Its level was set by hand (value-overrides.ts), not by the rules. */
@@ -79,16 +81,16 @@ export const HIGH_AT = 20;
 export const MEDIUM_AT = 5;
 
 /**
- * Listings a value must be on for its listing share to make it High: on an MCAT with 3 listings, a value one
- * seller typed is 33% of them, which is one seller's wording, not a leader. Below this it is at most Medium,
- * still a real option. Keyword demand counts as before.
+ * Products a value must be on to be High: on an MCAT with 3 listings, a value one seller typed is 33% of them, which
+ * is one seller's wording, not a leader. Below this it is at most Medium, still a real option, unless the buyer ISQ
+ * lists it too (show-rules.ts).
  */
-export const HIGH_MIN_LISTINGS = 3;
+export const HIGH_MIN_LISTINGS = 2;
 
 /** An ISQ, Brand too, shows at most this many values (topValues). */
 export const MAX_SHOWN_VALUES = 6;
 
-export const VALUE_CONFIDENCE_RULE = `Value confidence: High = the value holds ≥ ${HIGH_AT}% of the keyword demand, or of the listings that fill this spec (on at least ${HIGH_MIN_LISTINGS} listings) · Medium = ≥ ${MEDIUM_AT}% · Low = less than that, or not seen in your data (suggested by the model) · always Low when no product has it (0% fill rate). Shown: the top ${MAX_SHOWN_VALUES}, High first, then Medium, each by fill rate, then by keyword share. Numbers are then listed from smallest to largest.`;
+export const VALUE_CONFIDENCE_RULE = `Value confidence: High = the value holds ≥ ${HIGH_AT}% of the keyword demand, or of the listings that fill this spec and is on more than ${HIGH_MIN_LISTINGS - 1} product; or the buyer ISQ (input 4) and the product JSON (input 5) both have it, on 1 product or more · Medium = ≥ ${MEDIUM_AT}% · Low = less than that, or not seen in your data (suggested by the model) · always Low when no product has it (0% fill rate). Shown: the top ${MAX_SHOWN_VALUES}, High first, then Medium, each by fill rate, then by keyword share. Numbers are then listed from smallest to largest.`;
 
 // Letters and digits of any script.
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");

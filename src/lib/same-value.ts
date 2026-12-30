@@ -15,7 +15,7 @@ const ORDERED = /\b(to|from|in|on|under|over|by|with|x|vs)\b|[<>→]/i;
 const FILLER = new Set(["and", "the", "of", "for"]);
 
 /** A word without its -ing, -ed or -ment ending: "mounted", "mounting" and "mount" are "mount". */
-function fold(word: string): string {
+export function fold(word: string): string {
   if (!/^[a-z]+$/.test(word)) return word;
   let w = word;
   if (/ment$/.test(w) && w.length >= 9) w = w.slice(0, -4);
@@ -43,6 +43,34 @@ export function variantKey(value: string, tokens: string[]): string | null {
   if (repeated) return `=${value.toLowerCase().replace(/\s+/g, " ").trim()}`;
   if (ORDERED.test(value) || numbers >= 2) return folded.join(" ");
   return [...folded].sort().join(" ");
+}
+
+// ───────────────────────────── a short form and its words ─────────────────────────────
+
+const isCaps = (t: string) => /^[A-Z]{2,6}$/.test(t.trim());
+/** The letters of a short form are in the words, in order, and both start with the same one. */
+const spells = (short: string, words: string) => {
+  const w = words.toLowerCase().replace(/[^a-z]/g, "");
+  let at = 0;
+  for (const c of short.trim().toLowerCase()) {
+    const i = w.indexOf(c, at);
+    if (i < 0 || (at === 0 && i > 0)) return false;
+    at = i + 1;
+  }
+  return true;
+};
+
+/**
+ * A value that is a short form and its words: "MBBR (Moving Bed Biofilm Reactor)", "Polyester (PET)". The letters are in
+ * the words, in order; in "Rubber (NBR)" they aren't, as that is one kind of rubber.
+ */
+export function saysBoth(value: string): { short: string; words: string } | null {
+  const m = value.trim().match(/^([^()]+?)\s*\(([^()]+)\)$/);
+  if (!m) return null;
+  const [short, words] = isCaps(m[1]!) ? [m[1]!, m[2]!] : [m[2]!.trim(), m[1]!];
+  return isCaps(short) && !isCaps(words) && !/\d/.test(words) && spells(short, words)
+    ? { short, words }
+    : null;
 }
 
 // ───────────────────────────── misspellings ─────────────────────────────
@@ -88,7 +116,7 @@ const spellable = (value: string) =>
     .filter((w) => /^[A-Za-z]{4,}$/.test(w) && !(w === w.toUpperCase() && w.length <= 5));
 
 /** ISQs whose values are names: two look-alike brands can both be real ("Imanib" / "Imatinib"), so none is asked about. */
-const NAMES_ISQ = /\b(brands?|makes?|manufacturers?|models?|series|part numbers?)\b/i;
+export const NAMES_ISQ = /\b(brands?|makes?|manufacturers?|models?|series|part numbers?)\b/i;
 
 /** Look-alike words among each ISQ's own values. Measurements ("10 ft") are left alone. */
 export function spellingSuspects(isqs: { name: string; values: string[] }[]): SpellingSuspect[] {

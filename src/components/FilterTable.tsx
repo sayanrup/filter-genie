@@ -242,7 +242,7 @@ export function FilterTable({
   const [moreOpen, setMoreOpen] = useState<Record<string, boolean>>({});
   // ISQs the select step left out (skill 15) stay hidden until asked for.
   const [showLeftOut, setShowLeftOut] = useState(false);
-  // Shown = every Tier 1 ISQ and every Tier 2 High one (isShown); the rest stay hidden until asked for.
+  // Shown = every Tier 1 High or Medium ISQ and every Tier 2 High one (isShown); the rest stay hidden until asked for.
   const leftOutCount = result.filters.filter((f) => !isShown(f)).length;
   return (
     <div className="panel overflow-x-auto">
@@ -254,7 +254,7 @@ export function FilterTable({
               {result.filters.length - leftOutCount} ISQ
               {result.filters.length - leftOutCount === 1 ? "" : "s"} shown
             </strong>{" "}
-            · {leftOutCount} not shown (Tier 3 or Tier 2 below High)
+            · {leftOutCount} not shown (Tier 3, Tier 2 below High, Tier 1 Low, or no useful choice)
           </span>
           <button
             type="button"
@@ -341,7 +341,7 @@ export function FilterTable({
                       <span
                         title={
                           f.select_note ??
-                          `${f.tier} ${f.tier === "Tier 2" ? `with ${f.confidence} confidence ` : ""}is not shown as an ISQ`
+                          `${f.tier} ${f.tier === "Tier 3" ? "" : `with ${f.confidence} confidence `}is not shown as an ISQ`
                         }
                         className="ml-1.5 rounded bg-secondary px-1.5 py-0.5 align-middle text-[9px] font-bold uppercase tracking-wider text-muted-foreground"
                       >

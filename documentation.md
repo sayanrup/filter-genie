@@ -336,8 +336,9 @@ No repair call is made.
    and location filters removed; duplicates removed; ranks renumbered; a blocker added for each
    `needs_new_isq`.
 4. **Value confidence.** High at 20% or more of the dimension's demand or of the spec's filled listings,
-   Medium at 5%, else Low. A listing share counts for High only on 3 or more listings.
-   Last of all, a value on none of the MCAT's products (0% fill rate) is made Low, for every ISQ, Brand too.
+   Medium at 5%, else Low. A listing share counts for High only on 2 or more listings.
+   A value on none of the MCAT's products (0% fill rate) is made Low, for every ISQ, Brand too.
+   At the very end (`show-rules.ts`, not for Brand) a value in both the live ISQ and the product JSON is High; any other needs more than 1 product for High.
    A size with a height also counts on products that give only that length and width, and is levelled on them.
 
 **Output:** the final filter table. Every fix is listed under warnings as "Auto-fixed: …", so nothing
@@ -359,14 +360,18 @@ document only for measurements and thin ISQs.
    `parseDocPairs()` re-checks each pair. If the call fails, identical names and values are still paired.
 3. **Clean values.** Measurements take one unit and one shape (the document's values when paired). Temperatures are read in any
    spelling and written as `-22 to -18 °C`; every other number gets one unit spelling, and overlapping values go.
-   Duplicates merge by meaning (`MS` = `Mild Steel`, `Aluminum` = `Aluminium`); junk such as `Other` or
-   `As per requirement` goes. Thin ISQs get up to 3 values from listings or the document. Text ISQs drop
+   One value written in several ways is one (`MS Steel` = `Mild Steel`, `LPG Gas` = `LPG`, `Foot` = `Foot Operated`,
+   `Circle` = `Round`); different values stay apart (`Automatic`, `Semi Automatic` and `Fully Automatic` are three). `Analog+Digital` beside `Analog` and
+   `Digital` counts under both. Junk such as `Other` or `As per requirement` goes. Thin ISQs get up to 3 values from listings or the document. Text ISQs drop
    values that don't belong (the MCAT's own name, figures among words).
 4. **Pick what is shown.** Before all of this, a Tier 2 or Tier 3 ISQ with at least 2 values in both the spec
    audit and the product JSON, each on 2 or more products, moves to Tier 1 (`promoteBacked()`). Values: the top 6, High first, then Medium, each by fill rate and then by keyword
-   share; Brand too. Values with numbers are then listed from smallest to largest, before those without; the 6 stay the same. ISQs: every Tier 1 and every Tier 2 High; never Tier 3, Price or Location; at least 3 per
-   MCAT, topped up from live ISQs then the document. The ranking breaks ties only.
-5. **Final check.** `checkSelection()` verifies every rule again. A failure becomes a "Check failed"
+   share; Brand too. Values with numbers are then listed from smallest to largest, before those without; the 6 stay the same. ISQs: every Tier 1 High or Medium and every Tier 2 High; never Tier 1 Low, Tier 3, Price or Location. With fewer than 3,
+   one left without values is filled from its live ISQ, then the document. The ranking breaks ties only.
+5. **Last rules** (`applyShowRules()` in `show-rules.ts`, not for Brand). A value in both the live ISQ and the product
+   JSON is High. A Tier 1 ISQ shows no Low value. An ISQ with one value on more than 80% of the products and about 5% (at most 6%) on each other one is
+   not shown. An MCAT can end with fewer than 3 ISQs.
+6. **Final check.** `checkSelection()` verifies every rule again. A failure becomes a "Check failed"
    warning and marks the step as an error.
 
 **Output:** each filter carries `selected`, `selected_values`, `value_confidence` (with the source of each
@@ -474,7 +479,7 @@ extend the pipeline:
 | Fill %                    | % of listings that fill a spec. 60% or more is ready; under 30% needs ISQ work.                                         |
 | Tier 1 / 2 / 3            | Always visible / under "More filters" / shown on the listing card, not a filter.                                        |
 | Filter confidence         | The model's High / Medium / Low judgement of the whole filter (skill 08).                                               |
-| Value confidence          | Code's High (20% or more) / Medium (5%) / Low for each value, from demand or listing share.                             |
+| Value confidence          | Code's High (20% or more, on more than 1 product; or in both the live ISQ and the products) / Medium (5%) / Low.                            |
 | Thin ISQ                  | An ISQ with one High value or none; only these are topped up from listings or the document.                             |
 | `needs_new_isq` / blocker | A filter sellers don't fill yet, and the launch blocker that names it.                                                  |
 

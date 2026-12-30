@@ -30,7 +30,7 @@ import {
   type Quantity,
   type QuantityShape,
 } from "./quantity";
-import { respell, type Respellings, variantKey } from "./same-value";
+import { fold, NAMES_ISQ, respell, type Respellings, saysBoth, variantKey } from "./same-value";
 import { applyBrandCategories, BRAND_ISQ, type BrandCategory, otherBrands } from "./search-brands";
 import {
   type CountOnProducts,
@@ -54,8 +54,10 @@ import { applyOverrides } from "./value-overrides";
  *               writes it). When the document has the same measurement, the ISQ's values ARE the document's
  *               (paired by name, in code; nothing of ours is added, the data only scores them). Without one,
  *               ours stay, minus what isn't a number with a unit or is in another unit
- *            2. no duplicates: spellings, short and full forms ("MS" / "Mild Steel (MS)"), and a generic value
- *               beside a specific one ("Wood" beside "Pine Wood") are one value
+ *            2. no duplicates: spellings, short and full forms ("MS" / "Mild Steel (MS)") and a word that says nothing
+ *               ("Foot" / "Foot Operated") are one value. Different words never are: "Automatic", "Semi Automatic" and
+ *               "Fully Automatic" are three. "Analog+Digital" beside "Analog" and "Digital" counts under both, and a
+ *               general word beside several of its kinds goes unless it is on more products than they are
  *            3. thin ISQ (one High value or none): listing values the keywords missed, then the category
  *               document: a Medium / Low value of ours that it lists goes up a level, and up to 3 of its own
  *               values are added (at the level the data gives them, Medium at the least)
@@ -63,11 +65,14 @@ import { applyOverrides } from "./value-overrides";
  *               share, then numbers from smallest to largest; a value of more than 6 words (brackets not counted) is a seller's sentence and never kept
  *   ISQs     0. first of all: a Tier 2 or Tier 3 ISQ with at least 2 values that are both in the spec audit and on
  *               2 products or more each moves to Tier 1 (promoteBacked)
- *            5. Tier 1 at any confidence, Tier 2 only when High; never Tier 3, Price or Location
+ *            5. Tier 1 when High or Medium, Tier 2 only when High; never Tier 3, Price or Location
  *            6. the tier decides, but an ISQ with 0 or 1 values to show is not shown; two ISQs for one attribute
  *               are both shown
- *            7. every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one is shown; no cap on how many
- *   check    8. every rule above is verified on the result; a failure is a warning
+ *            7. every Tier 1 High or Medium ISQ and every Tier 2 High one is shown; no cap on how many
+ *            8. at the very end of the run, on the final values: one in both the buyer ISQ and the products is High, any
+ *               other needs more than 1 product for it; a Tier 1 ISQ shows no Low value; an ISQ with one value on
+ *               nearly every product is not shown (show-rules.ts)
+ *   check    9. every rule above is verified on the result; a failure is a warning
  */
 
 /** An ISQ is thin with this many High values or fewer. */
@@ -75,6 +80,9 @@ export const THIN_HIGH = 1;
 /** A thin ISQ is topped up to this many High / Medium values, with at most MAX_ADDED new ones. */
 export const THIN_TARGET = 4;
 export const MAX_ADDED = 3;
+/** A value on this many products, and on COMMON_FILL % of those that fill the spec, is never missing (addCommon). */
+export const COMMON_LISTINGS = 3;
+export const COMMON_FILL = 10;
 /** A value the category document doesn't list needs this many listings (or Medium keyword demand) to stay. */
 export const MIN_VOUCH_LISTINGS = 2;
 /** A measurement ISQ with fewer good values than this takes the category document's instead. */
@@ -128,18 +136,46 @@ const lift = (l: ValueLevel): ValueLevel => (l === "Low" ? "Medium" : "High");
 const SPELLING: [RegExp, string][] = [
   [/\baluminum\b/g, "aluminium"],
   [/\bfiber/g, "fibre"],
-  [/\bgalvanised\b/g, "galvanized"],
+  [/\b(galvan|anod|steril|pulver|vulcan|custom)is(ed|ing|ation)\b/g, "$1iz$2"],
   [/\bcolour/g, "color"],
   [/\bgrey\b/g, "gray"],
-  [/\bmoulded\b/g, "molded"],
+  [/\bmould/g, "mold"],
   [/\bpre[\s-]*fab(ricated)?\b/g, "prefabricated"],
   [/\bwooden\b/g, "wood"],
   [/\brectangle\b/g, "rectangular"],
   [/\bflavour/g, "flavor"],
   [/\bautomated\b/g, "automatic"],
   [/\bauto\b/g, "automatic"],
+  [/\bfull[\s-]+automatic\b/g, "fully automatic"],
   [/\b(hours?|hrs?)\b/g, "hr"],
+  [/\bpoly[\s-]+(propylene|ethylene|ester|urethane|carbonate|styrene)\b/g, "poly$1"],
+  [/\bozoni?[sz]?ation\b/g, "ozone"],
+  [/\bpaint(ed)?[\s-]+coat(ed|ing)\b/g, "painted"],
+  // GI is iron with a zinc coat, and a battery is always DC and electric: the second word says it again.
+  [/\bgi[\s-]+coat(ed|ing)\b/g, "gi"],
+  [/\b(dc[\s-]+battery|battery[\s-]+(dc|electric))\b/g, "battery"],
+  [/\b(circle|circular)\b/g, "round"],
+  [/\bautomobiles?\b/g, "automotive"],
+  [/\banalogue\b/g, "analog"],
+  [/\bscrewed\b/g, "threaded"],
+  [/\bhand[\s-]+operated\b/g, "manual"],
+  [/\b(pre[\s-]*owned|second[\s-]*hand)\b/g, "used"],
+  [/\bpharma\b/g, "pharmaceutical"],
+  [/\bgr\b\.?\s*(?=\d)/g, "grade "],
+  [/\bcaterers?\b/g, "catering"],
+  [/\bclear\b/g, "transparent"],
+  [/\blifts?\b/g, "elevator"],
+  [/(\S)\s+(contact|wetted)\s+parts?\b/g, "$1"],
 ];
+/** The levels of an Automation Grade: always options of their own, also when the MCAT's name says one of them. */
+const AUTOMATION_LEVEL = /^((fully|semi)[\s-]*)?automatic$/i;
+/** "Analog + Digital + Many More Output Types": the seller's list goes on, and so does nothing after it. */
+const OPEN_TAIL = /[\s,+&/]*(\band\s+)?\bmany\s+more\b.*$|\s*([,+&/]|\band\b)\s*more\b.*$/i;
+/** Without that tail. Not with a figure in it: "5 Seater and More" is an amount. */
+const closed = (label: string) => {
+  const t = /\d/.test(label) ? "" : label.replace(OPEN_TAIL, "").trim();
+  return t || label;
+};
 /** The value is already written the standard way (none of the respellings above applies to it). */
 const standardSpelling = (label: string) => {
   const l = label.toLowerCase();
@@ -167,12 +203,40 @@ const NUMBER_WORD: Record<string, string> = {
 export type ShortForms = Record<string, string[]>;
 
 /**
+ * Short forms every seller uses, for telling whether two values are the same one: "MS Steel" is "Mild Steel" and
+ * "LPG Gas" is "LPG". The ISQ's own values come first (shortForms); these fill in what they don't spell out.
+ */
+const COMMON_SHORTS: ShortForms = Object.fromEntries(
+  Object.entries({
+    ms: "mild steel",
+    ss: "stainless steel",
+    gi: "galvanized iron",
+    ci: "cast iron",
+    pp: "polypropylene",
+    pe: "polyethylene",
+    hdpe: "high density polyethylene",
+    ldpe: "low density polyethylene",
+    pu: "polyurethane",
+    ptfe: "polytetrafluoroethylene",
+    pvc: "polyvinyl chloride",
+    frp: "fibre reinforced plastic",
+    lpg: "liquefied petroleum gas",
+    cng: "compressed natural gas",
+    png: "piped natural gas",
+    ro: "reverse osmosis",
+    uv: "ultraviolet",
+    stp: "sewage treatment plant",
+    etp: "effluent treatment plant",
+  }).map(([short, words]) => [short, words.split(" ")]),
+);
+
+/**
  * The words of a value with spellings unified, number words as numbers, short forms written out (those the ISQ's
  * own values spell out, see shortForms), plurals dropped and repeats removed.
  */
 export function valueTokens(value: string, shorts: ShortForms = {}): string[] {
   // "SS304" is "SS 304": a short form or word run into its number.
-  let s = value
+  let s = closed(value)
     .toLowerCase()
     .replace(/([a-z])(\d)/g, "$1 $2")
     .replace(/(\d)([a-z]{2,})/g, "$1 $2");
@@ -197,9 +261,13 @@ export function shortForms(labels: string[]): ShortForms {
     .filter((t) => t.length >= 2 && t.every((w) => /^[a-z]/.test(w)));
   for (const label of labels) {
     const own = label.trim();
+    const both = saysBoth(own);
+    if (both) out[both.short.toLowerCase()] ??= valueTokens(both.words);
     const candidates = [
       ...[...own.matchAll(/\(([A-Za-z]{2,6})\)/g)].map((m) => m[1]!),
       ...(/^[A-Z]{2,6}$/.test(own) ? [own] : []),
+      // "SS 304" beside "Stainless Steel": a short form run on by its grade.
+      ...[...own.matchAll(/^([A-Z]{2,6})(?=[ -]?\d)/g)].map((m) => m[1]!),
     ];
     for (const c of candidates) {
       const short = c.toLowerCase();
@@ -215,25 +283,35 @@ export function shortForms(labels: string[]): ShortForms {
 const SMALL_WORDS =
   /^(and|or|of|for|with|to|in|on|per|x|kg|kgs|gm|gms|ltr|ltrs|lit|ml|mm|cm|ft|hr|hrs|min|lph|lpd|tph|tpd|rpm|psi|bar|inch)$/i;
 
+/** Four or more consonants on end with at most a vowel around them: letters read out one by one ("LLDPE", "UHMWPE"). */
+const UNSAYABLE = /^[AEIOU]?[B-DF-HJ-NP-TV-XZ]{4,}E?$/;
+
 /**
  * One way of writing a value: spaces and trailing punctuation tidied, and each word capitalised the same way —
  * "FULLY AUTOMATED" → "Fully Automated", "Line type" → "Line Type", "Stainless Steel(SS)" → "Stainless Steel (SS)".
  * Short forms stay as written ("SS", "PUF", "HP"), as do joining words and units ("kg/hr").
  */
 function tidy(label: string): string {
-  const t = label
+  const t = closed(label)
     .replace(/\s+/g, " ")
     .replace(/(\S)\(/g, "$1 (")
     .replace(/\s*[.,;]+$/, "")
     .replace(/\s+etc$/i, "")
+    // "SS 304 Contact Parts" under Material is SS 304.
+    .replace(/(\S)\s+(contact|wetted)\s+parts?$/i, "$1")
     .trim();
-  return t.replace(/[A-Za-z]+/g, (word, at: number) => {
+  return t.replace(/\p{L}+/gu, (word, at: number) => {
     if (at > 0 && SMALL_WORDS.test(word)) return word.toLowerCase();
-    // A long word in capitals is shouting, not a short form ("AUTOMATED"); a short one is a short form ("SS").
+    // "Ss" and "uv" are short forms too.
+    if (Object.hasOwn(COMMON_SHORTS, word.toLowerCase())) return word.toUpperCase();
+    // A long word in capitals is shouting, not a short form ("AUTOMATED"); a short one is a short form ("SS"), and so
+    // is one nobody could say ("LLDPE", "MSFRP").
     if (word === word.toUpperCase())
-      return word.length > 4 ? word[0] + word.slice(1).toLowerCase() : word;
+      return word.length > 4 && !UNSAYABLE.test(word)
+        ? word[0] + word.slice(1).toLowerCase()
+        : word;
     // Mixed case is deliberate ("kW", "iBake").
-    if (/[A-Z]/.test(word.slice(1))) return word;
+    if (/\p{Lu}/u.test(word.slice(1))) return word;
     return word[0]!.toUpperCase() + word.slice(1);
   });
 }
@@ -242,15 +320,93 @@ function tidy(label: string): string {
 export const valueKey = (value: string, shorts: ShortForms = {}) =>
   valueTokens(value, shorts).join("");
 
+/** Words that add nothing to a value: "Foot Operated" is "Foot", "Industrial Use" is "Industrial". */
+const SAYS_NOTHING = new Set(
+  "type kind style use used usage application purpose operated operation driven powered base based approved certified certification industry industries sector"
+    .split(" ")
+    .map((t) => fold(stem(t))),
+);
+
+/**
+ * One key for a value without the words that say nothing in this ISQ: those above, the ISQ's own ("Single Phase" is
+ * "Single" under Phase) and the product's own name ("Screw Compressor" is "Screw" under Screw Air Compressor, "Curd
+ * Incubator" is "Incubator" under Curd Making Machines).
+ */
+function plainKey(value: string, isq: string, mcat: string, shorts: ShortForms = {}) {
+  const words = (s: string) =>
+    s
+      .toLowerCase()
+      .split(/[^a-z]+/)
+      .filter(Boolean)
+      .map((t) => fold(stem(t)));
+  const said = [...SAYS_NOTHING, ...words(isq)];
+  // Its short form stands for both, however sellers spell that out ("Moving Bed…" and "Mixed Bed…" are both "MBBR").
+  const all = valueTokens(saysBoth(value)?.short ?? value, { ...COMMON_SHORTS, ...shorts });
+  // "All Namkeen" for a Namkeen product is "Namkeen"; "All Geared" is a kind.
+  const named = [...said, ...words(mcat)];
+  if (all[0] === "all" && all.length > 1 && all.slice(1).every((t) => named.includes(fold(t))))
+    all.shift();
+  // Made of the product's name alone, only its last word goes: "Screw Compressor" is "Screw", not nothing.
+  // Of two options joined in one, neither is only the product's name: "Cardiac+Multipara" for a Cardiac Monitor.
+  const joined = value.split(JOINS).filter(Boolean).length > 1;
+  for (const name of joined ? [[]] : [words(mcat), words(mcat).slice(-1), []]) {
+    const left = all.filter((t) => ![...said, ...name].includes(fold(t)));
+    const key = left.length ? variantKey(value, left) : null;
+    if (key) return key;
+  }
+  return variantKey(value, all);
+}
+
+/** The short forms two values spell out for each other, however they are capitalised ("Ss" / "Stainless Steel"). */
+function shortsOfTwo(a: string, b: string): ShortForms {
+  const short = (v: string) => (/^[a-z]{2,6}$/i.test(v.trim()) ? [v.trim().toUpperCase()] : []);
+  return shortForms([a, b, ...short(a), ...short(b)]);
+}
+
+/** The same option written in two ways, and not two options with a word in common ("LPG" / "Oxy LPG"). */
+export function sameOption(a: string, b: string, isq: string, mcat = ""): boolean {
+  const shorts = shortsOfTwo(a, b);
+  const [x, y] = [plainKey(a, isq, mcat, shorts), plainKey(b, isq, mcat, shorts)];
+  return valueKey(a, shorts) === valueKey(b, shorts) || (x !== null && x === y);
+}
+
+/**
+ * One value is the other with words after it: "Cardiac" / "Cardiac Imaging", "Spices" / "Spice Grinding". Whether they
+ * are one option only the model can say (skill 19). Words before it always make a kind ("Hot Dip Galvanized"), and so do
+ * a number and a second option ("Acrylic & Metal").
+ */
+export function saysMore(a: string, b: string): boolean {
+  const shorts = { ...COMMON_SHORTS, ...shortsOfTwo(a, b) };
+  const [x, y] = [a, b]
+    .map((v) => valueTokens(v, shorts).map(fold))
+    .sort((p, q) => p.length - q.length) as [string[], string[]];
+  if (/[/+&,]/.test(a + b) || !x.length || x.length === y.length) return false;
+  const rest = y.slice(x.length);
+  return (
+    x.every((t, i) => t === y[i]) &&
+    !rest.some((t) => /\d/.test(t) || JOINERS.has(t) || NOT_A_KIND.has(t))
+  );
+}
+
 const JOINERS = new Set(["with", "and", "cum", "plus", "or"]);
+/** Words that make another option of the one they stand before: "Semi Automatic" is no kind of "Automatic". */
+const NOT_A_KIND = new Set(["semi", "fully", "half", "non", "not", "no", "without"]);
 
 /**
  * `a` is the generic form of `b`: all of a's words stand together inside b ("Steel" in "Mild Steel", "Wood" in
- * "Pine Wood"). A combination ("MS With GI", "FRP And PVC", "GI / MS Sheet") is not a kind of its parts.
+ * "Pine Wood"). A combination ("MS With GI", "FRP And PVC", "GI / MS Sheet") is not a kind of its parts, nor is
+ * "Semi Automatic" or "Fully Automatic" one of "Automatic", or "Non Refrigerated" of "Refrigerated".
  */
-export function isGenericOf(a: string, b: string): boolean {
-  const ta = valueTokens(a);
-  const tb = valueTokens(b);
+export function isGenericOf(a: string, b: string, shorts: ShortForms = {}): boolean {
+  const ta = valueTokens(a, shorts);
+  if (valueTokens(b, shorts).some((t) => NOT_A_KIND.has(t) && !ta.includes(t))) return false;
+  return isInside(a, b, shorts);
+}
+
+/** All of a's words stand together inside b, whatever the others make of them. */
+function isInside(a: string, b: string, shorts: ShortForms = {}): boolean {
+  const ta = valueTokens(a, shorts);
+  const tb = valueTokens(b, shorts);
   if (!ta.length || ta.length >= tb.length) return false;
   if (/[/+&,]/.test(b) || tb.some((t) => JOINERS.has(t))) return false;
   for (let i = 0; i + ta.length <= tb.length; i++)
@@ -356,6 +512,31 @@ function groupBy(src: Sources, keyOf: (label: string) => string | null): Map<str
   return groups;
 }
 
+/** A value's products written another way count for it too: "C" for "C Curve" under Trip Curve Type (mergeVariants' key). */
+function countForms(w: Work, values: string[]) {
+  const plain = (v: string) => plainKey(v, w.f.name, w.mcat, w.shorts);
+  const own = new Map<string, string>();
+  const keys = new Set<string>();
+  for (const v of values) {
+    const key = w.keyOf(v);
+    const p = plain(v);
+    if (!key) continue;
+    keys.add(key);
+    if (p && !own.has(p)) own.set(p, key);
+  }
+  for (const r of w.src.raws) {
+    const key = w.keyOf(r.label);
+    const to = own.get(plain(r.label) ?? "");
+    const g = key ? w.groups.get(key) : undefined;
+    if (!key || !g || !to || keys.has(key)) continue;
+    const at = w.groups.get(to) ?? { demand: {}, listings: 0 };
+    for (const [s, share] of Object.entries(g.demand)) at.demand[s] = (at.demand[s] ?? 0) + share;
+    at.listings += g.listings;
+    w.groups.set(to, at);
+    w.groups.delete(key);
+  }
+}
+
 type Scored = Omit<ValueConfidence, "value">;
 
 /** The usual rule (skill 09), on a value's whole group: High ≥ 20% of demand or of filled listings, Medium ≥ 5%. */
@@ -405,6 +586,10 @@ interface Work {
   eligible: boolean;
   measure: MeasureKind | null;
   shape: QuantityShape | null;
+  /** The MCAT's name, when known. */
+  mcat: string;
+  /** The short forms this ISQ's own values spell out ("SS" for "Stainless Steel"). */
+  shorts: ShortForms;
   /** The shape came from the category document's ISQ (so its values can replace or add to ours). */
   docShaped: boolean;
   src: Sources;
@@ -422,6 +607,8 @@ interface Work {
   fromDoc: boolean;
   /** Values the category document didn't vouch for (validate): not added back from the listings. */
   rejected: Set<string>;
+  /** The values the live ISQ (input 4) lists under this ISQ's name (isAsked). */
+  asked: string[];
   /** The live ISQ (input 4) whose values this text ISQ took because its own mixed figures with words. */
   fromLive: string | null;
   /** A count ISQ ("Number of Trays"): its values are compared by number, so "10", "10 Tray", "10 trays" are one. */
@@ -432,20 +619,27 @@ interface Work {
   warnings: string[];
 }
 
-/** Tier 1 at any confidence, Tier 2 only when High; never Price or Location. */
+/**
+ * Tier 1 when High or Medium, Tier 2 only when High; never Price or Location. A Brand filter with brands from the
+ * search cloud is shown whatever its confidence (applyBrandCategories puts it in Tier 1).
+ */
 export function isEligible(f: FilterRow): boolean {
   if (isExcludedIsq(f.name)) return false;
-  return f.tier === "Tier 1" || (f.tier === "Tier 2" && f.confidence === "High");
+  if (f.tier === "Tier 1") return f.confidence !== "Low" || Boolean(f.search_brands?.length);
+  return f.tier === "Tier 2" && f.confidence === "High";
 }
 
 /**
- * Shown as an ISQ: every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one with at least MIN_VALUES values
+ * Shown as an ISQ: every Tier 1 High or Medium ISQ and every Tier 2 High one with at least MIN_VALUES values
  * to show, and nothing else (never Price or Location). The "Shown" tag, the "N ISQs shown" count and the "Selected
  * ISQs (.json)" download all use this, so a result saved under earlier rules reads the same way.
  */
 export function isShown(f: FilterRow): boolean {
   return isEligible(f) && (f.selected_values ?? f.values ?? []).length >= MIN_VALUES;
 }
+
+/** An MCAT none of whose filters is shown is hidden: in the list of MCATs and in the "Selected ISQs" download. */
+export const hasNothingToShow = (filters: FilterRow[]): boolean => !filters.some(isShown);
 
 const sorted = (items: Item[]) =>
   [...items].sort(
@@ -514,12 +708,17 @@ function buildWork(
   pair: DocPair | null,
   /** Misspelt words of this ISQ → the right ones (skill 16): its data is read with them put right. */
   spelling?: Map<string, string>,
+  mcat = "",
+  live: DocMcat | null = null,
 ): Work {
   const src = sourcesOf(f, ev, spelling);
   const base = f.values.map((v) => v.trim()).filter((v) => v && !isJunk(v));
   // "MS" and "Mild Steel (MS)" are one value when this ISQ's own values say so.
   const shorts = shortForms([...base, ...src.raws.map((r) => r.label)]);
-  const write = unitWriter(f.name, [...base, ...src.raws.map((r) => r.label)]);
+  // A brand is a name, not an amount: "3M" is no 3 metres.
+  const write = BRAND_ISQ.test(f.name.trim())
+    ? (label: string) => label
+    : unitWriter(f.name, [...base, ...src.raws.map((r) => r.label)]);
   const read = (label: string) =>
     measureKind(f.name) === "temperature" ? parseTemperature(label) : parseQuantity(write(label));
   const w: Work = {
@@ -527,6 +726,8 @@ function buildWork(
     eligible: isEligible(f),
     measure: null,
     shape: null,
+    mcat,
+    shorts,
     docShaped: false,
     src,
     groups: new Map(),
@@ -540,6 +741,9 @@ function buildWork(
     usedDoc: false,
     fromDoc: false,
     rejected: new Set(),
+    asked: (live?.isqs ?? [])
+      .filter((q) => namesMatch(q.name, f.name))
+      .flatMap((q) => q.values.filter((v) => !isJunk(v))),
     fromLive: null,
     count: null,
     unitShown: null,
@@ -643,6 +847,7 @@ function buildWork(
 
   // 2 · one item per meaning, scored on everything the data holds under any of its spellings.
   w.groups = groupBy(src, w.keyOf);
+  if (!w.measure && !w.count && !isBrandIsq(f)) countForms(w, base);
   const merged: string[] = [];
   for (const v of base) {
     const key = w.keyOf(v);
@@ -747,14 +952,17 @@ function buildWork(
     );
   }
 
-  dropGenerics(w);
   mergeVariants(w);
+  splitJoined(w);
+  dropGenerics(w);
   return w;
 }
 
 /**
  * Text ISQs: values with the same words in another form or order are one ("Wall Mount" / "Wall Mounted", skill 16),
- * and so are two that are written the same. The stronger one stays (the first on a tie) and their numbers are added.
+ * and so are two that differ by a word that says nothing ("Foot" / "Foot Operated", plainKey) and two that are written
+ * the same. The stronger one stays (the first on a tie) and their numbers are added. Different words are never one
+ * value: "Iron" and "Cast Iron", "Automatic" and "Semi Automatic" both stay.
  */
 function mergeVariants(w: Work) {
   if (w.measure) return;
@@ -762,7 +970,7 @@ function mergeVariants(w: Work) {
   const done: string[] = [];
   for (const it of [...w.items]) {
     const value = it.vc.value;
-    const key = variantKey(value, valueTokens(value)) ?? value.toLowerCase();
+    const key = plainKey(value, w.f.name, w.mcat, w.shorts) ?? value.toLowerCase();
     const first = kept.get(key);
     if (!first) {
       kept.set(key, it);
@@ -859,38 +1067,163 @@ function absorb(w: Work, keep: Item, drop: Item) {
   keep.origs.push(...drop.origs);
 }
 
+/** What joins two options in one value: "Analog+Digital", "PPGI / PPGL", "MS and SS". Not "with": "MS with GI" is one. */
+const JOINS = /\s*[/+&,|]\s*|\s+(?:and|plus)\s+/i;
+
+/** "Anti Fog Anti Scratch" as the two values of its list it is made of, each of 2 words or more; else null. */
+function apart(w: Work, it: Item): string[] | null {
+  const plain = (s: string) =>
+    s
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean)
+      .join(" ");
+  const all = plain(it.vc.value);
+  const others = w.items
+    .filter((x) => x !== it && plain(x.vc.value).includes(" "))
+    .map((x) => x.vc.value);
+  for (const a of others)
+    for (const b of others) if (a !== b && all === `${plain(a)} ${plain(b)}`) return [a, b];
+  return null;
+}
+
 /**
- * Text ISQs: a generic value beside a specific one is a duplicate. With one specific ("Office" beside "Portable
- * Office") the two are one value: the stronger spelling stays (the specific one on a tie) and their numbers are
- * added. With several ("Wood" beside "Pine Wood" and "Teak Wood") the specifics are the real options, so the
- * generic goes.
+ * Text ISQs: a value that only joins others of its list ("Analog+Digital" beside "Analog" and "Digital") is no option
+ * of its own. It goes, and its products count under each. One written with "+", "&" or "and" stays when it is on as
+ * many products as one of its parts, and more than 1: then it is sold as a thing of its own ("RO + UV"). Two values of
+ * several words each may have nothing between them ("Anti Fog Anti Scratch"). Written with "/" beside only one of its
+ * parts ("LLDPE / Roto" beside "LLDPE"), the other part becomes a value; when that part is cut short ("Wall / Floor
+ * Mounted"), it is only counted under the one there, if that is on more products. The document's and the live ISQ's own
+ * options stay.
+ */
+function splitJoined(w: Work) {
+  if (w.measure) return;
+  const keyOf = (value: string) => plainKey(value, w.f.name, w.mcat, w.shorts);
+  const done: string[] = [];
+  const more: string[] = [];
+  for (const it of [...w.items]) {
+    if (it.vc.source === "doc" || it.vc.source === "live") continue;
+    const said = apart(w, it) ?? it.vc.value.split(JOINS).filter(Boolean);
+    if (said.length < 2) continue;
+    const parts = said.map((p) => w.items.find((x) => x !== it && keyOf(x.vc.value) === keyOf(p)));
+    const into = [...new Set(parts)].filter((x) => x !== undefined);
+    const missing = said.filter((_, i) => !parts[i]);
+    if (!into.length || (missing.length ? isBrandIsq(w.f) : into.length < parts.length)) continue;
+    const products = it.vc.listings ?? 0;
+    const either = /[/,|]/.test(it.vc.value);
+    if (missing.length) {
+      const length = (s: string) => s.split(/\s+/).length;
+      const whole = missing.every(
+        (p) =>
+          !isJunk(p) &&
+          (/^[A-Z]{2,6}$/.test(p) || into.every((x) => length(p) >= length(x.vc.value))),
+      );
+      // "1310/1490/1550 nm": numbers aren't options of their own.
+      if (!either || !products || missing.some((p) => !/[a-z]{2}/i.test(p))) continue;
+      if (!whole && into.some((x) => products > (x.vc.listings ?? 0))) continue;
+      if (whole)
+        for (const p of missing) {
+          const key = w.keyOf(p);
+          if (!key || w.items.some((x) => x.key === key)) continue;
+          const g = w.groups.get(key) ?? { demand: {}, listings: 0 };
+          const both = {
+            ...g,
+            listings: Math.min(g.listings + products, w.src.filled || Infinity),
+          };
+          w.items.push({ key, origs: [], vc: { value: w.labelOf(p), ...score(both, w.src) } });
+          more.push(p);
+        }
+    }
+    if (!either && products > 1 && into.some((x) => products >= (x.vc.listings ?? 0))) continue;
+    for (const x of into) {
+      if (!products) break;
+      const listings = Math.min((x.vc.listings ?? 0) + products, w.src.filled || Infinity);
+      const fill = w.src.filled ? round1((listings / w.src.filled) * 100) : null;
+      const by = levelFor(x.vc.demand_pct ?? null, fill, listings);
+      const rest = x.vc.why
+        .split(" · ")
+        .filter((t) => !/of the listings that fill |^on no product|^Not seen in/.test(t));
+      x.vc = {
+        ...x.vc,
+        level: LEVEL_RANK[by] < LEVEL_RANK[x.vc.level] ? by : x.vc.level,
+        listings,
+        fill_pct: fill,
+        why: [
+          ...rest,
+          `${fill}% of the listings that fill ${w.src.spec ?? w.f.name} (${listings})`,
+          `${it.vc.value} counted under each`,
+        ].join(" · "),
+      };
+    }
+    w.items = w.items.filter((x) => x !== it);
+    w.rejected.add(it.key);
+    done.push(`${it.vc.value} counted under ${into.map((x) => x.vc.value).join(" and ")}`);
+  }
+  if (done.length) w.notes.push(`"${w.f.name}": joined values: ${done.join("; ")}.`);
+  if (more.length) w.notes.push(`"${w.f.name}": added from the joined values: ${more.join(", ")}.`);
+}
+
+/** Does the live ISQ list this value? Read when asked, as a count or a measurement has keys of its own by then. */
+const isAsked = (w: Work, key: string) => w.asked.some((v) => w.keyOf(v) === key);
+
+/** Is the general word on more products (with no products: more searched) than the specific ones together? */
+const leads = (
+  a: Pick<ValueConfidence, "listings" | "demand_pct">,
+  specifics: Pick<ValueConfidence, "listings" | "demand_pct">[],
+) => {
+  const sum = (of: (v: (typeof specifics)[number]) => number) =>
+    specifics.reduce((n, v) => n + of(v), 0);
+  const listings = sum((v) => v.listings ?? 0);
+  return a.listings || listings
+    ? (a.listings ?? 0) > listings
+    : (a.demand_pct ?? 0) > sum((v) => v.demand_pct ?? 0);
+};
+
+/** A general word and one of its kinds, a number aside: "Single" is not what "2 in 1" and "5 in 1" are kinds of. */
+const isKind = (general: string, kind: string, shorts?: ShortForms) =>
+  valueTokens(general, shorts).some((t) => /[a-z]/.test(t)) && isGenericOf(general, kind, shorts);
+
+/** The kinds that make this value a general word that goes (dropGenerics), or null when it stays. */
+function generalOf(w: Work, it: Pick<Item, "key" | "vc">): ValueConfidence[] | null {
+  if (it.vc.listings && isAsked(w, it.key)) {
+    it.vc.in_live = true;
+    return null;
+  }
+  const kinds = w.items
+    .filter((b) => b.key !== it.key && isKind(it.vc.value, b.vc.value, w.shorts))
+    .map((b) => b.vc);
+  return kinds.length < 2 || leads(it.vc, kinds) ? null : kinds;
+}
+
+/**
+ * Text ISQs: a general word beside several of its kinds ("Wood" beside "Pine Wood" and "Teak Wood") goes, as the kinds
+ * are the real options, unless it is on more products than they are together ("Foam" on 5, "PE Foam" and "Acrylic
+ * Foam" on 1 each), or the buyer ISQ lists it and a product has it: then buyers pick it as it is ("Glass" on 7). Beside
+ * one kind only, both stay: they are two values.
  */
 function dropGenerics(w: Work) {
   if (w.measure) return;
   const done: string[] = [];
-  for (let again = true; again;) {
-    again = false;
-    for (const a of w.items) {
-      const specifics = w.items.filter((b) => b !== a && isGenericOf(a.vc.value, b.vc.value));
-      if (!specifics.length) continue;
-      if (specifics.length >= 2) {
-        w.items = w.items.filter((x) => x !== a);
-        done.push(
-          `${a.vc.value} dropped (${specifics.map((b) => b.vc.value).join(", ")} are the specific ones)`,
-        );
-      } else {
-        const b = specifics[0]!;
-        const [keep, drop] = shareOf(a) > shareOf(b) ? [a, b] : [b, a];
-        absorb(w, keep, drop);
-        w.items = w.items.filter((x) => x !== drop);
-        done.push(`${drop.vc.value} counted as ${keep.vc.value}`);
-      }
-      again = true;
-      break;
-    }
+  for (const a of [...w.items]) {
+    const kinds = generalOf(w, a);
+    if (!kinds) continue;
+    w.items = w.items.filter((x) => x !== a);
+    w.rejected.add(a.key);
+    done.push(
+      `${a.vc.value} dropped (${kinds.map((v) => v.value).join(", ")} are the specific ones)`,
+    );
   }
-  if (done.length)
-    w.notes.push(`"${w.f.name}": generic and specific duplicates: ${done.join("; ")}.`);
+  if (done.length) w.notes.push(`"${w.f.name}": general beside specific: ${done.join("; ")}.`);
+}
+
+/**
+ * The ISQ's name says it holds this value: "Powder Coated" answers "Coating" better than "Material", and "Fully
+ * Automatic" answers "Automation Grade" better than "Machine Type".
+ */
+export function nameFits(isq: string, value: string): boolean {
+  if (/\bautomation\b/i.test(isq) && /\b(automatic|manual)\b/i.test(value)) return true;
+  const own = new Set(nameTokens(isq).map(fold));
+  return valueTokens(value).some((t) => t !== "machine" && own.has(fold(t)));
 }
 
 const strong = (w: Work) => w.items.filter((it) => it.vc.level !== "Low");
@@ -906,15 +1239,15 @@ function docLists(w: Work): ((key: string, value: string) => boolean) | null {
   const doc = w.pair.isq.values.filter((v) => !isJunk(v));
   if (!doc.length) return null;
   const keys = new Set(doc.map((v) => w.keyOf(v)));
-  return (key, value) =>
-    keys.has(key) || doc.some((d) => isGenericOf(value, d) || isGenericOf(d, value));
+  return (key, value) => keys.has(key) || doc.some((d) => isInside(value, d) || isInside(d, value));
 }
 
 /**
  * Text ISQs paired with the category document: every value is checked against the document's. One it lists (the
  * same value, or a more general or more specific form of it) is marked `in_doc`. One it doesn't list stays only
  * when the data vouches for it: MEDIUM_AT % of the keyword demand, or MIN_VOUCH_LISTINGS listings. What is left is
- * one seller's wording ("Sailent Air Compressor" under Compressor Type), and goes. Brands have their own list.
+ * one seller's wording ("Sailent Air Compressor" under Compressor Type), and goes. One that the live ISQ (input 4)
+ * lists and a product has stays too: it is High (show-rules.ts). Brands have their own list.
  */
 function validate(w: Work) {
   const listed = docLists(w);
@@ -929,14 +1262,15 @@ function validate(w: Work) {
     const ok = it.origs.some((o) => values.has(o)) || listed(it.key, it.vc.value);
     it.vc = { ...it.vc, in_doc: ok };
     if (ok) found++;
-    else if (!vouched(it.vc.demand_pct, it.vc.listings)) out.push(it);
+    else if (!vouched(it.vc.demand_pct, it.vc.listings) && !(it.vc.listings && isAsked(w, it.key)))
+      out.push(it);
   }
   // The listings can't bring back, or add, a value neither side vouches for.
   for (const r of w.src.raws) {
     const key = w.keyOf(r.label);
     if (!key || listed(key, r.label)) continue;
     const s = score(w.groups.get(key), w.src);
-    if (!vouched(s.demand_pct, s.listings)) w.rejected.add(key);
+    if (!vouched(s.demand_pct, s.listings) && !isAsked(w, key)) w.rejected.add(key);
   }
   if (found) w.usedDoc = true;
   if (out.length) w.items = w.items.filter((it) => !out.includes(it));
@@ -999,11 +1333,14 @@ function boost(w: Work) {
 
   let room = Math.min(MAX_ADDED, Math.max(0, THIN_TARGET - strong(w).length));
   const added: string[] = [];
-  const fits = (label: string, key: string) =>
+  // What sellers fill comes in beside a value it has a word in common with; the document's own only fills gaps.
+  const fits = (label: string, key: string, sold = false) =>
     !w.items.some(
       (it) =>
         it.key === key ||
-        (!w.measure && (isGenericOf(label, it.vc.value) || isGenericOf(it.vc.value, label))),
+        (!w.measure &&
+          (sameOption(label, it.vc.value, w.f.name, w.mcat) ||
+            (!sold && (isGenericOf(label, it.vc.value) || isGenericOf(it.vc.value, label))))),
     );
 
   // Real data first: what sellers fill that the keywords didn't name, when it is at least Medium.
@@ -1024,7 +1361,7 @@ function boost(w: Work) {
     }
     for (const it of sorted(fromListings)) {
       if (room <= 0) break;
-      if (!fits(it.vc.value, it.key)) continue;
+      if (!fits(it.vc.value, it.key, true) || (!w.measure && generalOf(w, it))) continue;
       w.items.push(it);
       added.push(`${it.vc.value} (${it.vc.level}, on listings)`);
       room--;
@@ -1048,6 +1385,38 @@ function boost(w: Work) {
   if (lifted.length)
     w.notes.push(`"${w.f.name}" was thin: the category document confirmed ${lifted.join(", ")}.`);
   if (added.length) w.notes.push(`"${w.f.name}" was thin: added ${added.join(", ")}.`);
+}
+
+/**
+ * Text ISQs that aren't thin: a value many products have and the list doesn't ("Ethernet" on 4 of 17) is added, at the
+ * level the data gives it. Which 6 are shown is decided as always (topValues). Not one that only says the product's name.
+ */
+function addCommon(w: Work) {
+  if (!w.eligible || w.mergedInto || w.measure || w.count || w.fromDoc || w.fromLive) return;
+  if (isBrandIsq(w.f) || NAMES_ISQ.test(w.f.name) || !w.items.length) return;
+  const product = new Set(valueTokens(w.mcat).map(fold));
+  const added: string[] = [];
+  for (const r of [...w.src.raws].sort((a, b) => b.listings - a.listings)) {
+    if (added.length >= MAX_ADDED) break;
+    const key = w.keyOf(r.label);
+    if (!key || isJunk(r.label) || hasFigure(r.label) || w.rejected.has(key)) continue;
+    const s = score(w.groups.get(key), w.src);
+    if ((s.listings ?? 0) < COMMON_LISTINGS || (s.fill_pct ?? 0) < COMMON_FILL) continue;
+    if (valueTokens(r.label).every((t) => product.has(fold(t)))) continue;
+    const it: Item = {
+      key,
+      origs: [],
+      vc: { value: w.labelOf(r.label), ...s, source: "listing" },
+    };
+    const there = w.items.some(
+      (x) => x.key === key || sameOption(it.vc.value, x.vc.value, w.f.name, w.mcat),
+    );
+    if (there || generalOf(w, it)) continue;
+    w.items.push(it);
+    added.push(`${it.vc.value} (${s.listings})`);
+  }
+  if (added.length)
+    w.notes.push(`"${w.f.name}": added what many products have: ${added.join(", ")}.`);
 }
 
 // ───────────────────────────── 4 · a text ISQ that mixes figures with words ─────────────────────────────
@@ -1281,11 +1650,34 @@ function declutter(w: Work, live: DocMcat | null, mcat: string) {
   if (!w.eligible || w.mergedInto || w.measure) return;
   const list = (items: Item[]) => items.map((it) => it.vc.value).join(", ");
 
+  // The buyer form asks Yes / No ("Nitrogen Flushing") and ours come from another spec ("Packaging Type"): no answers.
+  const asks = live ? liveFor(w, live) : null;
+  const yesNo = (v: string) => /^(yes|no)\b/i.test(v.trim());
+  const answers = (asks?.values ?? []).filter((v) => !isOther(v));
+  const about = new Set(nameTokens(w.f.name));
+  if (
+    answers.length &&
+    answers.every(yesNo) &&
+    w.src.spec &&
+    !nameTokens(w.src.spec).some((t) => about.has(t)) &&
+    !w.items.some((it) => yesNo(it.vc.value))
+  ) {
+    w.notes.push(
+      `"${w.f.name}": left out ${list(w.items)}: the buyer form asks Yes / No, and these come from ${w.src.spec}.`,
+    );
+    w.items = [];
+    return;
+  }
+
   // The MCAT itself is not one of its options.
   const mcatTokens = new Set(valueTokens(mcat));
+  // Nor is "Label" under Label Type, for Screen Printed Labels.
+  const kindOf = valueTokens(/^(.+?)\s+types?$/i.exec(w.f.name.trim())?.[1] ?? "");
   const itself = w.items.filter((it) => {
     const t = valueTokens(it.vc.value);
-    return mcatTokens.size > 0 && t.length >= 2 && t.every((x) => mcatTokens.has(x));
+    if (AUTOMATION_LEVEL.test(it.vc.value.trim()) || !t.every((x) => mcatTokens.has(x)))
+      return false;
+    return t.length >= 2 || (t.length === 1 && t.join(" ") === kindOf.join(" "));
   });
   if (itself.length) {
     w.items = w.items.filter((it) => !itself.includes(it));
@@ -1792,7 +2184,14 @@ export function selectIsqs(
 ): SelectReport {
   const pairOf = new Map(pairs.map((p) => [p.filter, p]));
   const works = filters.map((f, i) =>
-    buildWork(f, ev, isEligible(f) ? (pairOf.get(f) ?? null) : null, opts.spelling?.get(i)),
+    buildWork(
+      f,
+      ev,
+      isEligible(f) ? (pairOf.get(f) ?? null) : null,
+      opts.spelling?.get(i),
+      opts.mcat,
+      liveIsqs,
+    ),
   );
   const notes: string[] = [];
   const warnings: string[] = [];
@@ -1805,9 +2204,13 @@ export function selectIsqs(
   for (const w of works) lostMinus(w);
   for (const w of works) validate(w);
   for (const w of works) boost(w);
+  for (const w of works) addCommon(w);
   for (const w of works) declutter(w, liveIsqs, opts.mcat ?? "");
   // Again: the document, the listings and the live ISQ may have added a value in another form.
-  for (const w of works) mergeVariants(w);
+  for (const w of works) {
+    mergeVariants(w);
+    splitJoined(w);
+  }
   for (const w of works) {
     lostMinus(w);
     sameScale(w);
@@ -1821,7 +2224,7 @@ export function selectIsqs(
         it.vc.in_doc ??= it.vc.source === "doc" || listed(it.key, it.vc.value);
   }
 
-  // A value shown under two ISQs stays under the one where it is stronger (text values only).
+  // A value shown under two ISQs stays under the one whose name says it, else the one where it is stronger (text only).
   const shownOf = new Map(works.map((w) => [w, shown(w)]));
   const text = live.filter((w) => !w.mergedInto && !w.measure);
   for (let i = 0; i < text.length; i++)
@@ -1830,8 +2233,9 @@ export function selectIsqs(
       for (const it of [...shownOf.get(a)!]) {
         const twin = shownOf.get(other)!.find((x) => x.key === it.key);
         if (!twin) continue;
-        const share = (x: Item) => Math.max(x.vc.fill_pct ?? 0, x.vc.demand_pct ?? 0);
-        const loser = share(twin) > share(it) ? a : other;
+        const fits = (w: Work) => Number(nameFits(w.f.name, it.vc.value));
+        const better = fits(other) - fits(a) || shareOf(twin) - shareOf(it);
+        const loser = better > 0 ? a : other;
         shownOf.set(
           loser,
           shownOf.get(loser)!.filter((x) => x.key !== it.key),
@@ -1843,7 +2247,7 @@ export function selectIsqs(
       }
     }
 
-  // 5–7 · which ISQs are shown: every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High one, and nothing
+  // 5–7 · which ISQs are shown: every Tier 1 High or Medium ISQ and every Tier 2 High one, and nothing
   // else — not whether another ISQ holds the same attribute — and there is no cap on how many. One left with
   // fewer than MIN_VALUES values to show isn't shown (below, once its values are known).
   const reason = new Map<Work, string>();
@@ -1854,6 +2258,8 @@ export function selectIsqs(
       reason.set(w, "Tier 3 (shown on the listing card, not as an ISQ)");
     else if (f.tier === "Tier 2" && f.confidence !== "High")
       reason.set(w, `Tier 2 with ${f.confidence} confidence (only High is picked from Tier 2)`);
+    else if (f.tier === "Tier 1" && f.confidence === "Low")
+      reason.set(w, "Tier 1 with Low confidence (only High and Medium are picked from Tier 1)");
   }
 
   // Write the result back onto the filters.
@@ -1939,7 +2345,7 @@ export function onProducts(listing: Evidence["listing"]): CountOnProducts {
   };
 }
 
-/** An MCAT is given at least this many ISQs (fillThin). */
+/** An MCAT that shows fewer ISQs than this is given more where it can be (fillThin). */
 export const MIN_SHOWN_ISQS = 3;
 
 /** Two ISQ names for one attribute: the same name words, or one name's words inside the other's. */
@@ -1952,12 +2358,10 @@ export function namesMatch(a: string, b: string): boolean {
 }
 
 /**
- * An MCAT that shows fewer than MIN_SHOWN_ISQS ISQs — one with a few listings, where the model left everything in
- * Tier 3 — is given more: the live ISQs (input 4) in their priority order, then the category document's ISQs,
- * each with its own values, scored on the data and Medium at the least. Lists the model also made a Tier 1 or
- * Tier 2 High ISQ for go first (the data has them), and that ISQ is the one shown, with its listing evidence; a
- * list the model put in Tier 3 isn't used. Otherwise a new Tier 1 ISQ is added. Either way it is marked
- * `added_from`, and its note says why.
+ * An MCAT that shows fewer than MIN_SHOWN_ISQS ISQs is given more: an ISQ of the model's that may be shown (isEligible)
+ * but was left with too few values takes the values of the live ISQ (input 4) it matches, else of the category
+ * document's, scored on the data and Medium at the least. It is marked `added_from`, and its note says why. A list
+ * with no such ISQ isn't used: a new ISQ for it would be Tier 1 with Low confidence, which isn't shown.
  */
 function fillThin(
   filters: FilterRow[],
@@ -1971,37 +2375,33 @@ function fillThin(
   if (need <= 0) return;
   const taken = filters.filter((f) => f.selected).map((f) => f.name);
   const hidden = (name: string) => filters.find((f) => !f.selected && namesMatch(f.name, name));
-  const lists = [
+  const order = [
     ...(live?.isqs ?? []).map((q) => ({ q, from: "live" as const })),
     ...(doc?.isqs ?? []).map((q) => ({ q, from: "doc" as const })),
   ].filter(({ q }) => !isExcludedIsq(q.name));
-  // The model's own (hidden) ISQ for a list goes first when it may be shown: Tier 1, or Tier 2 High. One it put
-  // in Tier 3 (or Tier 2 below High) stays hidden, and its list isn't used — the tier is the model's call.
-  const order = [
-    ...lists.filter(({ q }) => hidden(q.name) && isEligible(hidden(q.name)!)),
-    ...lists.filter(({ q }) => !hidden(q.name)),
-  ];
   const added: string[] = [];
   for (const { q, from } of order) {
     if (need <= 0) break;
     if (taken.some((n) => namesMatch(n, q.name))) continue;
+    // One the model put in Tier 3, or gave too low a confidence, stays hidden: that is its call.
+    const row = hidden(q.name);
+    if (!row || !isEligible(row)) continue;
     const values = q.values.filter((v) => !isJunk(v));
     if (values.length < MIN_VALUES) continue;
-    const old = hidden(q.name);
     const spec =
-      old?.linked_listing_spec ??
+      row.linked_listing_spec ??
       ev.listing?.fields.find((x) => norm(x.key) === norm(q.name))?.key ??
       null;
     const probe: FilterRow = {
-      rank: old?.rank ?? filters.length + 1,
-      tier: old?.tier ?? "Tier 1",
-      name: old?.name ?? q.name,
+      rank: row.rank,
+      tier: row.tier,
+      name: row.name,
       ui_pattern: values.length <= 4 ? "single-select" : "multi-select checkboxes",
       values,
-      confidence: old?.confidence ?? "Low",
-      rationale: old?.rationale ?? "",
+      confidence: row.confidence,
+      rationale: row.rationale,
       linked_listing_spec: spec,
-      linked_dimension: old?.linked_dimension ?? null,
+      linked_dimension: row.linked_dimension ?? null,
     };
     const w = buildWork(probe, ev, null);
     const label =
@@ -2020,7 +2420,6 @@ function fillThin(
     // A live ISQ keeps its own order; the document's values are listed best first.
     if (from === "live") w.fromLive = q.name;
     const all = ordered(w, w.items);
-    const row = old ?? probe;
     row.values = all.map((it) => it.vc.value);
     row.value_confidence = all.map((it) => it.vc);
     row.selected_values = shown(w).map((it) => it.vc.value);
@@ -2032,7 +2431,6 @@ function fillThin(
     if (w.shape) row.unit = w.shape.unit;
     else delete row.unit;
     delete row.select_note;
-    if (!old) filters.push(row);
     taken.push(row.name);
     added.push(`${row.name} (from ${label})`);
     need--;
@@ -2065,6 +2463,8 @@ export function topUp(
   return notes;
 }
 
+const isBrandIsq = (f: FilterRow) => Boolean(f.brand_list) || BRAND_ISQ.test(f.name.trim());
+
 export function checkSelection(filters: FilterRow[]): string[] {
   const failed: string[] = [];
   const picked = filters.filter((f) => f.selected);
@@ -2077,6 +2477,8 @@ export function checkSelection(filters: FilterRow[]): string[] {
     if (f.tier === "Tier 3") failed.push(`${name} is Tier 3 but is shown.`);
     if (f.tier === "Tier 2" && f.confidence !== "High")
       failed.push(`${name} is Tier 2 with ${f.confidence} confidence but is shown.`);
+    if (f.tier === "Tier 1" && !isEligible(f) && !isExcludedIsq(f.name))
+      failed.push(`${name} is Tier 1 with Low confidence but is shown.`);
     if (values.length < MIN_VALUES)
       failed.push(`${name} is shown with ${values.length} value(s) (at least ${MIN_VALUES}).`);
     if (values.length > MAX_SHOWN_VALUES)
@@ -2092,6 +2494,11 @@ export function checkSelection(filters: FilterRow[]): string[] {
     const weak = low.filter((v) => onProduct.has(v));
     if (!f.brand_list && weak.length && low.length < values.length)
       failed.push(`${name} shows values that aren't High or Medium: ${weak.join(", ")}.`);
+    if (f.tier === "Tier 1" && low.length && !isBrandIsq(f)) {
+      const mine = low.filter((v) => !f.value_confidence?.find((c) => c.value === v)?.set_by_hand);
+      if (level.size && mine.length)
+        failed.push(`${name} is Tier 1 but shows Low values: ${mine.join(", ")}.`);
+    }
     const left = f.values.filter(
       (v) => !values.includes(v) && (level.get(v) === "High" || level.get(v) === "Medium"),
     );
@@ -2118,26 +2525,33 @@ export function checkSelection(filters: FilterRow[]): string[] {
         failed.push(`${name} mixes units or kinds of measurement: ${values.join(", ")}.`);
     }
 
-    // No duplicates: the same value twice, or (text) a generic beside its specific.
+    // No duplicates: the same value twice, or (text) a general word beside several of its kinds (dropGenerics).
     const measured = Boolean(f.unit);
     const keys = values.map((v) => {
       const q = measured ? readQuantity(v, f.unit) : null;
       return q ? quantityKey(q) : (amountKey(v) ?? valueKey(v));
     });
-    const twice = values.filter((_, i) => keys.indexOf(keys[i]!) !== i);
+    const words = !measured && !f.brand_list && !isBrandIsq(f);
+    const twice = values.filter(
+      (v, i) =>
+        keys.indexOf(keys[i]!) !== i ||
+        (words && values.slice(0, i).some((x) => sameOption(x, v, f.name))),
+    );
     if (twice.length) failed.push(`${name} shows a value twice: ${twice.join(", ")}.`);
     // A live ISQ's or the document's own options are a list someone made, not duplicates ("Automatic" beside
     // "Semi Automatic").
     const listed = new Set(
       (f.value_confidence ?? [])
-        .filter((c) => c.source === "live" || c.source === "doc")
+        .filter((c) => c.source === "live" || c.source === "doc" || c.in_live)
         .map((c) => c.value),
     );
+    const vc = (value: string) => f.value_confidence?.find((c) => c.value === value) ?? {};
     if (!measured && !f.brand_list)
-      for (const a of values)
-        for (const b of values)
-          if (a !== b && !listed.has(a) && isGenericOf(a, b))
-            failed.push(`${name} shows "${a}" beside the more specific "${b}".`);
+      for (const a of values) {
+        const kinds = values.filter((b) => b !== a && isKind(a, b));
+        if (kinds.length >= 2 && !listed.has(a) && !leads(vc(a), kinds.map(vc)))
+          failed.push(`${name} shows "${a}" beside the more specific ${kinds.join(", ")}.`);
+      }
   }
 
   // No value under two text ISQs.

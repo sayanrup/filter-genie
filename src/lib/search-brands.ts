@@ -1,6 +1,7 @@
 import type { DocMcat } from "./category-doc";
 import type { Evidence, FilterRow } from "./filter-gen";
 import type { ContextFiles } from "./mcat-context";
+import { saysBoth } from "./same-value";
 import { HIGH_AT, MEDIUM_AT, type ValueConfidence, type ValueLevel } from "./value-confidence";
 
 /*
@@ -61,13 +62,16 @@ export function brandCategoriesOf(context: ContextFiles): BrandCategory[] {
 const COMPANY_WORDS = new Set(
   (
     "and pvt private ltd limited llp inc co company corp corporation industry india enterprise group brand make " +
-    "equipment electronic pneumatic machine system technology engineering international"
+    "equipment electronic pneumatic machine system technology engineering international healthcare medical"
   ).split(" "),
 );
 
 const singular = (w: string) => (w.length > 3 ? w.replace(/ies$/, "y").replace(/(?<!s)s$/, "") : w);
 const words = (s: string) =>
   s
+    // "Dräger" is "Drager".
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
     .toLowerCase()
     .replace(/&/g, " and ")
     .split(/[^a-z0-9]+/)
@@ -158,9 +162,9 @@ export interface OtherBrand extends ValueConfidence {
   from: "live" | "doc" | "keywords" | "listings";
 }
 
-/** What sellers and lists write in a brand field that is no brand. */
+/** What sellers and lists write in a brand field that is no brand; "Text" is the live ISQ's word for a typed answer. */
 const NOT_A_BRAND =
-  /^(n\s*\/?\s*a|nil|none|no|yes|any|all|others?|etc|generic|unbranded|non[- ]?branded|local|imported|indian|oem|custom\w*|standard|not .*|as per .*|for .*|any .*|all .*|made in .*)$/i;
+  /^(n\s*\/?\s*a|nil|none|no|yes|any|all|others?|etc|generic|unbranded|non[- ]?branded|local|imported|indian|oem|custom\w*|standard|not .*|as per .*|for .*|any .*|all .*|made in .*|text)$/i;
 const MAX_BRAND_WORDS = 4;
 
 /**
@@ -230,6 +234,26 @@ function brandLabel(value: string, mcat: string): string {
   while (parts.length > 1 && words(parts[parts.length - 1]!).every((w) => own.has(w))) parts.pop();
   const label = parts.join(" ");
   return label === label.toLowerCase() ? label.replace(/(^|\s)\S/g, (c) => c.toUpperCase()) : label;
+}
+
+/** The filter's own label, spaced as most sellers write it ("3M", not "3 M"). */
+function spaced(label: string, others: OtherBrand[], mcat: string): string {
+  const close = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const said = new Map<string, { value: string; most: number; n: number }>();
+  for (const o of others) {
+    if (o.from !== "listings" || close(o.value) !== close(label)) continue;
+    const key = o.value.trim().toLowerCase();
+    const at = said.get(key) ?? { value: o.value.trim(), most: 0, n: 0 };
+    const n = o.listings ?? 0;
+    said.set(key, {
+      value: n > at.most ? o.value.trim() : at.value,
+      most: Math.max(n, at.most),
+      n: at.n + n,
+    });
+  }
+  const best = [...said.values()].sort((a, b) => b.n - a.n)[0];
+  const own = said.get(label.trim().toLowerCase())?.n ?? 0;
+  return best && best.n > own ? brandLabel(best.value, mcat) : label;
 }
 
 /** Every word is the category's or a company word: "Air Compressor" in a brand field names no brand. */
@@ -349,8 +373,15 @@ export function applyBrandCategories(
 
   // Each value's brand: a brand category with the same name, else one it misspells or is another form of, else
   // its own name.
+  // "Ingersoll Rand (IR)" says that "Ingersoll Rand" and "IR" are one brand.
+  const short = new Map<string, string>();
+  for (const v of [...own, ...named]) {
+    const both = saysBoth(v.value);
+    if (both) short.set(brandKey(both.short), brandKey(both.words, mcat));
+  }
   const keyOf = (value: string) => {
-    const key = brandKey(value, mcat) || value;
+    const said = brandKey(saysBoth(value)?.words ?? value, mcat);
+    const key = short.get(said) || said || value;
     const hit = top.find((t) => t.key === key) ?? top.find((t) => misspells(key, t.key));
     if (hit) return hit.key;
     // Its longest match, and only when one brand category fits: "Eaton" and "Eaton Vickers" are two.
@@ -377,7 +408,9 @@ export function applyBrandCategories(
   const share = (v: ValueConfidence) => Math.max(v.demand_pct ?? 0, v.fill_pct ?? 0);
   const rest = [...groups.values()]
     .map((g) => {
-      const label = g.own[0]?.value ?? brandLabel(g.others[0]!.value, mcat);
+      const label = g.own[0]
+        ? spaced(g.own[0].value, g.others, mcat)
+        : brandLabel(g.others[0]!.value, mcat);
       const vc = combined(label, g.own, g.others, isq, hasProducts);
       const backed =
         ((vc.listings ?? 0) >= BRAND_MIN_LISTINGS && (vc.fill_pct ?? 0) >= MEDIUM_AT) ||
@@ -416,7 +449,10 @@ export function applyBrandCategories(
   if (first.length) f.search_brands = first.map((v) => v.value);
   f.selected_values = showing.map((v) => v.value);
 
-  const eligible = f.tier === "Tier 1" || (f.tier === "Tier 2" && f.confidence === "High");
+  // As isEligible (select-isqs.ts): Tier 1 High or Medium, Tier 2 High. Search cloud brands show it whatever it is.
+  const eligible =
+    (f.tier === "Tier 1" && f.confidence !== "Low") ||
+    (f.tier === "Tier 2" && f.confidence === "High");
   const raised = !eligible && first.length > 0;
   if (raised) f.tier = "Tier 1";
   f.selected = (eligible || raised) && showing.length >= 2;

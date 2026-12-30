@@ -43,7 +43,7 @@ import {
 } from "@/lib/filter-gen";
 import { SKILLS, stageSkills } from "@/skills";
 import { StepCards, type StepView } from "@/components/StepCards";
-import { McatNav, McatPanel, McatPlan, type McatState } from "@/components/McatPanel";
+import { isHiddenMcat, McatNav, McatPanel, McatPlan, type McatState } from "@/components/McatPanel";
 import {
   describeKeywordSelection,
   mcatIdentity,
@@ -400,8 +400,12 @@ function Index() {
   const [singleRun, setRun] = useState<PipelineRun | null>(null);
   // A product file with several MCATs: one run each. `mcats` is empty for an ordinary single-category run.
   const [mcats, setMcats] = useState<McatState[]>([]);
-  const [activeMcat, setActiveMcat] = useState(0);
+  const [pickedMcat, setActiveMcat] = useState(0);
   const [separateMcats, setSeparateMcats] = useState(true);
+  // An MCAT with no filter to show is hidden, so the first one that has some is on screen in its place.
+  const picked = mcats[pickedMcat];
+  const firstShown = mcats.findIndex((m) => !isHiddenMcat(m));
+  const activeMcat = picked && isHiddenMcat(picked) && firstShown >= 0 ? firstShown : pickedMcat;
   const activeState = mcats[activeMcat];
   const selectMcat = (i: number) => {
     setActiveMcat(i);
@@ -1925,7 +1929,7 @@ function Index() {
           type="button"
           onClick={() => downloadSelectedIsqs(currentItems())}
           disabled={!result && !finishedMcats.length}
-          title="Only the ISQs and values that are shown (Tier 1, Tier 2 High; High / Medium values), compact: MCAT ID and name, ISQs, values and their confidence as H / M letters"
+          title="Only the ISQs and values that are shown (Tier 1 High / Medium, Tier 2 High), with the values they show, compact: MCAT ID and name, ISQs, values and their confidence as H / M letters"
           className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium transition-colors hover:bg-accent disabled:opacity-40"
         >
           Selected ISQs (.json)

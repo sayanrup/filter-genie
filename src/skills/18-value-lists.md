@@ -19,6 +19,7 @@ beside `320 L`, five temperature ranges that overlap, `2 Doors` beside `Sliding 
    "Above", a range that starts where the one before ends, a gap that holds no product, and temperatures all written
    "Up to …". A list that leaves out a common value, mixes units or is in another unit than most products are typed in is
    sent back too, but is used as it is when the third answer still has only that.
+   A value that only joins two others (`Single/3 Phase` beside `Single Phase` and `3 Phase`) is taken out.
 3. Counts the products of each value itself where both are amounts. The model's `ids` are used for the rest.
    `1/2"`, `1-1/4 inch`, `kg/m3` and `m^3/hr` are read as they are meant; "1.5 m (5 ft)" counts for either unit; a trade
    size counts in the other system ("4 inch" for 100 mm). Hot products go by their highest temperature.

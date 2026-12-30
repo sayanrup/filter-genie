@@ -14,7 +14,7 @@ import {
   unitKey,
   type Quantity,
 } from "./quantity";
-import { isEligible, MAX_VALUE_WORDS, MIN_VALUES, namesMatch } from "./select-isqs";
+import { isEligible, MAX_VALUE_WORDS, MIN_VALUES, namesMatch, sameOption } from "./select-isqs";
 import { levelFor, MAX_SHOWN_VALUES, rankValues, type ValueConfidence } from "./value-confidence";
 
 /*
@@ -48,6 +48,8 @@ const MAX_LINES = 60;
 /** On this many products, a value belongs in a list that has room. */
 const MANY = 3;
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+/** The same value, however it is spaced: "10A" is "10 A", but "1.5 A" isn't "15 A", nor "1/2 inch" "12 inch". */
+const valueKey = (s: string) => s.toLowerCase().replace(/[\s,]/g, "").replace(/[–—]/g, "-");
 const isDoor = (name: string) => DOOR.test(name) && !DOOR_PART.test(name);
 const isTemperature = (f: FilterRow) => f.unit === CELSIUS || isTemperatureName(f.name);
 
@@ -448,6 +450,17 @@ export function completed(list: ValueList, q: ListQuestion): ValueList {
 }
 
 /**
+ * On the last try, a list of exact amounts with a stray range ("1 inch", "2 inch", "Above 2 inch") is its exact ones:
+ * refused whole, the ISQ falls back to values that may be on no product. Three exact ones at least, and more than ranges.
+ */
+export function settled(list: ValueList): ValueList {
+  if (isTemperature(list.filter)) return list;
+  const exact = list.values.filter((v) => !spanOf(v.value, false)?.range);
+  const ranges = list.values.length - exact.length;
+  return ranges && exact.length >= 3 && exact.length > ranges ? { ...list, values: exact } : list;
+}
+
+/**
  * What is wrong with a list, in words the model can act on; none when it can be used. On the `last` try, a list that
  * only leaves out a common value or is in another unit than the products is good enough: better than none.
  */
@@ -465,7 +478,7 @@ export function problemsOf(
   if (!mayRename(list.filter) && list.name !== list.filter.name)
     say(`the attribute is "${list.filter.name}"; keep its name and answer only that.`);
   if (values.length === 1) say("has one value; at least 2, or none.");
-  if (new Set(values.map(norm)).size < values.length && !temperature) say("has a value twice.");
+  if (new Set(values.map(valueKey)).size < values.length) say("has a value twice.");
   for (const v of values)
     if (v.split(/\s+/).length > MAX_VALUE_WORDS)
       say(`"${v}" is longer than ${MAX_VALUE_WORDS} words.`);
@@ -836,6 +849,23 @@ function confidence(
   });
 }
 
+/** Without a value that only joins two others of its list: "Single/3 Phase" beside "Single Phase" and "3 Phase". */
+function withoutJoined(list: ValueList): ValueList {
+  const values = list.values.map((v) => ({ ...v, ids: [...v.ids] }));
+  const kept = values.filter((v) => {
+    const parts = v.value.split(/\s*\/\s*/).filter(Boolean);
+    if (parts.length < 2) return true;
+    const into = parts.map((p) =>
+      values.find((x) => x !== v && !x.value.includes("/") && sameOption(p, x.value, list.name)),
+    );
+    if (into.some((x) => !x)) return true;
+    // Its products can be had as each; a line counts once, so for the one with fewer.
+    into.sort((a, b) => a!.ids.length - b!.ids.length)[0]!.ids.push(...v.ids);
+    return false;
+  });
+  return kept.length < values.length ? { ...list, values: kept } : list;
+}
+
 /**
  * Puts the lists on their ISQs, in place. An ISQ is never split: of two lists for one, the one on the most products is
  * used. One with no list for a hidden ISQ changes nothing.
@@ -849,12 +879,14 @@ export function applyLists(
   const notes: string[] = [];
   for (const q of questions) {
     const f = q.filter;
-    const mine = lists.filter((l) => l.filter === f);
+    const mine = lists.filter((l) => l.filter === f).map(withoutJoined);
     const was = (f.selected_values ?? []).join(", ");
     const original = structuredClone(f);
     const full = mine.filter((l) => l.values.length >= MIN_VALUES);
     if (mine.length && !full.length && f.selected) {
       f.selected = false;
+      // isShown goes by the shown values, so none may stay.
+      f.selected_values = [];
       f.select_note = "No list of values a buyer could pick one from";
       notes.push(`"${f.name}": not shown, no list a buyer could pick one value from (${was}).`);
     }

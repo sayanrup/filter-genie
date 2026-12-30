@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { StepView } from "@/components/StepCards";
 import type { McatSlice } from "@/lib/mcats";
 import type { PipelineInputs, PipelineRun } from "@/lib/filter-gen";
+import { hasNothingToShow } from "@/lib/select-isqs";
 
 export type McatStatus = "waiting" | "running" | "done" | "error";
 
@@ -14,6 +15,10 @@ export interface McatState {
   run: PipelineRun | null;
   error: string;
 }
+
+/** Done, but none of its filters is shown: the page hides it. */
+export const isHiddenMcat = (m: McatState): boolean =>
+  m.status === "done" && m.run !== null && hasNothingToShow(m.run.result.filters);
 
 const PILL: Record<McatStatus, { text: string; cls: string }> = {
   waiting: { text: "Waiting", cls: "bg-secondary text-muted-foreground" },
@@ -159,6 +164,7 @@ export function McatPanel({
   totals: string;
 }) {
   const done = items.filter((m) => m.status === "done").length;
+  const hidden = items.filter(isHiddenMcat);
   return (
     <section className="mt-6">
       <div className="mb-2 flex flex-wrap items-baseline gap-2">
@@ -169,6 +175,7 @@ export function McatPanel({
       </div>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {items.map((m, i) => {
+          if (isHiddenMcat(m)) return null;
           const filters = m.run?.result.filters ?? [];
           const running = m.steps.find((s) => s.status === "running");
           return (
@@ -208,6 +215,12 @@ export function McatPanel({
           );
         })}
       </div>
+      {hidden.length ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {hidden.length} MCAT{hidden.length === 1 ? "" : "s"} hidden, no filter to show:{" "}
+          {hidden.map((m) => m.name).join(", ")}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -225,8 +238,8 @@ export function McatNav({
   active: number;
   onSelect: (index: number) => void;
 }) {
-  // Only MCATs that have a result: one still waiting or running has nothing to show yet.
-  const ready = items.flatMap((m, i) => (m.run ? [i] : []));
+  // Only MCATs that have a result with a filter to show: one still waiting or running has nothing yet.
+  const ready = items.flatMap((m, i) => (m.run && !isHiddenMcat(m) ? [i] : []));
   const pos = ready.indexOf(active);
   const prev = pos > 0 ? ready[pos - 1] : undefined;
   const next = pos >= 0 && pos < ready.length - 1 ? ready[pos + 1] : undefined;

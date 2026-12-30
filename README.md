@@ -65,7 +65,7 @@ Every input is optional. Drop a file or paste text into any of them.
 | 2   | Internal search keywords | Site-search report: keyword, pageviews, enquiries, calls, CTR                                    |
 | 3   | Category context         | Buyer/seller notes, or the **Seller & Buyer Spec Audit** JSON (MCATs with their ISQs and values) |
 | 4   | ISQ ranking              | The category manager's ranked specs, or **live ISQs** as JSON, used in their order               |
-| 5   | Product listings         | JSON / CSV / XLSX export; nested ISQ spec arrays are fine; top-28 files, several picked at once   |
+| 5   | Product listings         | JSON / CSV / XLSX export; nested ISQ spec arrays are fine; top-28 files, several picked at once  |
 
 **Inputs 3 and 4 can be fetched for you.** Once the product file (input 5) is loaded, **Fetch inputs 3 & 4**
 takes its MCAT ids, gets each MCAT's Spec Audit and live ISQs from the IndiaMART APIs, and fills both inputs.
@@ -109,14 +109,14 @@ MCATs** gives one workbook or JSON for all of them.
 
 Every Generate runs the same 6 steps per MCAT (see the diagram at the top):
 
-| Step | Card name                | Runs as                       | Skill files                        | Skipped when                                                 |
-| ---- | ------------------------ | ----------------------------- | ---------------------------------- | ------------------------------------------------------------ |
-| 1    | Read & total the data    | Code                          | 01, 02, 04, 12 (code parts)        | Never                                                        |
-| 2    | Label keyword terms      | One model call + code checks  | 02 (+13)                           | No keywords, or nothing left to label                        |
-| 3    | Merge listing spec names | One model call + code checks  | 04, 05                             | No listings, or fewer than 2 spec names                      |
-| 4    | Design the filter panel  | Master prompt + code checks   | 07, 12, 01, 03, 06, 05, 08, 09, 10 | Never                                                        |
-| 5    | Check & fix the output   | Code                          | 09, 11                             | Never                                                        |
-| 6    | Select ISQs & values     | Code + up to two small calls  | 15                                 | The call is skipped when nothing needs the category document |
+| Step | Card name                | Runs as                      | Skill files                        | Skipped when                                                 |
+| ---- | ------------------------ | ---------------------------- | ---------------------------------- | ------------------------------------------------------------ |
+| 1    | Read & total the data    | Code                         | 01, 02, 04, 12 (code parts)        | Never                                                        |
+| 2    | Label keyword terms      | One model call + code checks | 02 (+13)                           | No keywords, or nothing left to label                        |
+| 3    | Merge listing spec names | One model call + code checks | 04, 05                             | No listings, or fewer than 2 spec names                      |
+| 4    | Design the filter panel  | Master prompt + code checks  | 07, 12, 01, 03, 06, 05, 08, 09, 10 | Never                                                        |
+| 5    | Check & fix the output   | Code                         | 09, 11                             | Never                                                        |
+| 6    | Select ISQs & values     | Code + up to two small calls | 15                                 | The call is skipped when nothing needs the category document |
 
 - **Steps 2 and 3 run in parallel.** Price words, places and sizes are labelled by code for free; only the
   top 150 remaining search terms go to the model.
@@ -131,8 +131,8 @@ Every Generate runs the same 6 steps per MCAT (see the diagram at the top):
   Every fix is listed as a warning, so nothing changes silently.
 
 - **Step 6 decides what is shown.** It cleans values (`MS` = `Mild Steel`; junk like `Other` goes), gives
-  measurements one unit by pairing them with the category document, and keeps every Tier 1 ISQ and every
-  Tier 2 High one, with their High and Medium values.
+  measurements one unit by pairing them with the category document, and keeps every Tier 1 High or Medium ISQ and
+  every Tier 2 High one, with their High and Medium values.
 
 **Order of evidence.** Filters start from what buyers search (keyword dimensions), are checked against the
 category context and the ISQ ranking, and only then against listing fill rates. The dimension names used to
@@ -183,7 +183,7 @@ It's a **TanStack Start + React** app, built with Lovable.
 - **Filter table:** tier, rank, name, UI pattern, options, confidence, rationale, supporting sources,
   coverage %, top-value share %, listing fill % (filled in by code) and ISQ gaps.
 - **Value confidence:** High / Medium / Low on every value, with where it came from.
-- **Selected ISQs:** the ISQs and values that are finally shown.
+- **Selected ISQs:** the ISQs and values that are finally shown. An MCAT with no ISQ to show is left out.
 - **See it on a page:** a demo search page. Tier 1 is in the filter bar, Tier 2 under "More filters", and
   Tier 3 specs on the product cards.
 - **Evidence:** the demand tables and the listing spec profile the master prompt received.
@@ -267,28 +267,28 @@ improve one layer without touching the others:
 system prompt for a step = base.md + the "## Prompt" section of each skill doc listed for that step
 ```
 
-| File                               | Layer                                                                   | Used in                                                                           |
-| ---------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `base.md`                          | Shared context and ground rules                                         | Every model call                                                                  |
-| `01-parse-keyword-files.md`        | Reading keyword exports, demand and action metrics                      | Step 4                                                                            |
-| `02-derive-specs-from-keywords.md` | Mining terms from keywords; code auto-labels, the model labels the rest | Step 2                                                                            |
-| `03-demand-aggregation.md`         | Coverage, top-value share, generic share                                | Step 4                                                                            |
-| `04-parse-product-json.md`         | Flattening product JSON; field rules; merging spec synonyms             | Step 3                                                                            |
-| `05-listing-spec-profile.md`       | Fill rates, common values, price distribution                           | Steps 3, 4                                                                        |
-| `06-context-and-ranking.md`        | Reading the context and the ISQ ranking                                 | Step 4                                                                            |
-| `07-filter-design-brief.md`        | Master prompt role and goal                                             | Step 4                                                                            |
-| `08-scoring-and-tiering.md`        | Scoring, confidence, tiers, ordering                                    | Step 4                                                                            |
-| `09-filter-options-and-ui.md`      | Option lists and UI pattern (code only now)                             | Step 5                                                                            |
-| `10-rationale-and-output.md`       | Rationale, rules, blockers, JSON schema, worked example                 | Step 4                                                                            |
-| `11-output-validation.md`          | Code checks and automatic fixes (no prompt)                             | Step 5                                                                            |
-| `12-mcat-scope.md`                 | One MCAT of a subcategory; keywords are shared by all MCATs             | Step 4, multi-MCAT runs                                                           |
-| `13-mcat-labelling.md`             | Whose qualifiers to label when keywords cover several MCATs             | Step 2, multi-MCAT runs                                                           |
-| `14-numeric-ranges.md`             | Lower and upper bounds for numeric values                               | Range display in code (`ranges.ts`); its prompt isn't called by the current steps |
-| `15-select-isqs.md`                | Pairing ISQs with the category document; what is shown                  | Step 6                                                                            |
-| `16-same-value.md`                 | One option written twice: other word forms, misspellings                | Step 6, only when two values look alike                                           |
-| `18-value-lists.md`                | AI prompt that writes the value lists of numeric, door and temperature ISQs | Step 6, after the values are picked: one call per MCAT, a second when a rule is broken |
-| `19-word-values.md`                | AI prompt that joins word values that are one choice, splits "A and B", drops misfits | Step 6, last: one small call per MCAT |
-| `17-number-check.md`               | Numbers that make no sense for the product                             | Step 6, last, only when a shown ISQ holds numbers                                |
+| File                               | Layer                                                                             | Used in                                                                                |
+| ---------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `base.md`                          | Shared context and ground rules                                                   | Every model call                                                                       |
+| `01-parse-keyword-files.md`        | Reading keyword exports, demand and action metrics                                | Step 4                                                                                 |
+| `02-derive-specs-from-keywords.md` | Mining terms from keywords; code auto-labels, the model labels the rest           | Step 2                                                                                 |
+| `03-demand-aggregation.md`         | Coverage, top-value share, generic share                                          | Step 4                                                                                 |
+| `04-parse-product-json.md`         | Flattening product JSON; field rules; merging spec synonyms                       | Step 3                                                                                 |
+| `05-listing-spec-profile.md`       | Fill rates, common values, price distribution                                     | Steps 3, 4                                                                             |
+| `06-context-and-ranking.md`        | Reading the context and the ISQ ranking                                           | Step 4                                                                                 |
+| `07-filter-design-brief.md`        | Master prompt role and goal                                                       | Step 4                                                                                 |
+| `08-scoring-and-tiering.md`        | Scoring, confidence, tiers, ordering                                              | Step 4                                                                                 |
+| `09-filter-options-and-ui.md`      | Option lists and UI pattern (code only now)                                       | Step 5                                                                                 |
+| `10-rationale-and-output.md`       | Rationale, rules, blockers, JSON schema, worked example                           | Step 4                                                                                 |
+| `11-output-validation.md`          | Code checks and automatic fixes (no prompt)                                       | Step 5                                                                                 |
+| `12-mcat-scope.md`                 | One MCAT of a subcategory; keywords are shared by all MCATs                       | Step 4, multi-MCAT runs                                                                |
+| `13-mcat-labelling.md`             | Whose qualifiers to label when keywords cover several MCATs                       | Step 2, multi-MCAT runs                                                                |
+| `14-numeric-ranges.md`             | Lower and upper bounds for numeric values                                         | Range display in code (`ranges.ts`); its prompt isn't called by the current steps      |
+| `15-select-isqs.md`                | Pairing ISQs with the category document; what is shown                            | Step 6                                                                                 |
+| `16-same-value.md`                 | One option written twice: other word forms, misspellings                          | Step 6, only when two values look alike                                                |
+| `18-value-lists.md`                | AI prompt that writes the value lists of numeric, door and temperature ISQs       | Step 6, after the values are picked: one call per MCAT, a second when a rule is broken |
+| `19-word-values.md`                | AI prompt that joins spellings of one word value, splits "A and B", drops misfits | Step 6, last: one small call per MCAT                                                  |
+| `17-number-check.md`               | Numbers that make no sense for the product                                        | Step 6, last, only when a shown ISQ holds numbers                                      |
 
 Each skill doc has a short header (what the layer does and which code implements it), a
 `## What the code does` section for deterministic layers, and a `## Prompt` section: the **only** part sent

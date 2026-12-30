@@ -89,11 +89,34 @@ A **Tier 2** or **Tier 3** ISQ moves to **Tier 1** when at least **2** of its va
    worked out, over every spelling in the keywords and the listings:
    - spelling: `Steel` / `Steels`, `Greenhouse` / `Green House`, `Aluminum` / `Aluminium`
    - short and full form: `MS` / `Mild Steel` / `MS (Mild Steel)`, `GI`, `SS`, `FRP`, `PUF`, `ACP`, `EPS`,
-     `HDPE`, `PEB`, `LGSF` (`SHORT_FORMS`)
-   - generic beside specific. With **one** specific (`Office` beside `Portable Office`) the two are one
-     value: the stronger spelling stays (the specific one on a tie) and their numbers are added. With
-     **several** (`Wood` beside `Pine Wood` and `Teak Wood`) the specifics are the real options, so the
-     generic goes. A combination (`MS With GI`, `FRP And PVC`) is not a kind of its parts, so both stay.
+     `HDPE`, `PEB`, `LGSF`, read from the ISQ's own values (`shortForms()`), then from a short list of common ones
+     (`COMMON_SHORTS`): so `MS Steel` is `Mild Steel` and `LPG Gas` is `LPG`. A value that says both counts as its short
+     form: `MBBR (Moving Bed Biofilm Reactor)` is `MBBR`, `Polyester (PET)` is `Polyester`. `Rubber (NBR)` is a kind of
+     rubber (the letters aren't in the word) and stays apart from `Rubber`.
+   - a word that says nothing: `Foot` / `Foot Operated`, `Industrial` / `Industrial Use`, `Food` / `Food Industry`, and
+     the words of the ISQ's own name or the product's name (`Single` / `Single Phase` under Phase, `Screw` / `Screw
+Compressor`, `Incubator` / `Curd Incubator` for Curd Making Machines).
+   - two words for one thing: `Circle` = `Round`, `Automobile` = `Automotive`, `Paint Coated` = `Painted`,
+     `DC Battery` = `Battery Electric` = `Battery`, `Screwed` = `Threaded`, `Hand Operated` = `Manual`,
+     `Pre-Owned` = `Second Hand` = `Used`, `Pharma` = `Pharmaceutical`, `Caterer` = `Catering`, `Clear` = `Transparent`, `Lift` = `Elevator`,
+     `GR 2` = `Grade 2` (`SPELLING`, a short list; nothing else is guessed). `SS 304 Contact Parts` is `SS 304`, and
+     `All Namkeen` is `Namkeen` when that is the product.
+   - every spelling the products use counts for the value shown: `C` on 11 and `C Curve` on 4 give `C Curve` 15
+     (`countForms()`).
+   - the final check fails on any two shown values that are the same one by these rules.
+   - **different values stay apart**: `Automatic`, `Semi Automatic` and `Fully Automatic` are three, and so are
+     `Iron` / `Cast Iron`, `LPG` / `Oxy LPG`, `Stainless Steel` / `SS 304`, `Refrigerated` / `Non Refrigerated`.
+   - a general word beside **several** of its kinds (`Wood` beside `Pine Wood` and `Teak Wood`) goes, unless it is on
+     more products than they are together (`Foam` on 5, `PE Foam` and `Acrylic Foam` on 1 each: all three stay), or the
+     live ISQ lists it and a product has it (`Glass` beside `Borosilicate Glass` and `Soda Lime Glass`). A number is no
+     general word (`Single` beside `2 in 1` and `5 in 1` stays).
+   - a joined value beside its parts (`splitJoined()`): `Analog+Digital` beside `Analog` and `Digital` goes, and its
+     products count under both. Written with `+`, `&` or `and`, it stays when it is on as many products as one of its
+     parts (`RO + UV`). Nothing between them is needed when each has 2 words or more (`Anti Fog Anti Scratch`).
+     Written with `/` beside only one of its parts, it is split too: `LLDPE / Roto` beside `LLDPE` gives `LLDPE` and
+     `Roto`. `Wall / Floor Mounted` never gives a value `Wall`: it counts under `Floor Mounted` when that is on as many
+     products or more, else it stays. Numbers (`1310/1490/1550 nm`) are never split.
+     `and Many More` is cut off a value. `MS With GI` is one thing and stays.
    - a short form run into its number, and spellings of one word: `SS304` = `SS 304` = `Stainless Steel 304`;
      `Hr` = `Hour`; `Automated` = `Automatic`; `Auto` = `Automatic`; `Flavour` = `Flavor`
    - not values at all, and left out: `Other`, `All`, `Any`, `Etc`, `NA`, `Custom`, `As per requirement` (also
@@ -109,7 +132,7 @@ Thick or Thin`: `VAGUE`). A trailing `etc` is cut (`Gray etc` → `Gray`).
    **Checked against the category document** (`validate()`): every value of a text ISQ paired with a document ISQ
    is looked up there. One it lists (also in a more general or more specific form: `Screw` for `rotary screw`) is
    marked `in_doc: true`. One it doesn't list stays only when the data vouches for it: 5% of the keyword demand, or
-   2 listings (`MIN_VOUCH_LISTINGS`). The rest is one seller's wording (`Sailent Air Compressor` under Compressor
+   2 listings (`MIN_VOUCH_LISTINGS`), or 1 listing when the live ISQ lists it too. The rest is one seller's wording (`Sailent Air Compressor` under Compressor
    Type) and is left out. An ISQ the document doesn't have is not checked.
 4. **Thin ISQ** — one High value or none (`THIN_HIGH`). Only then:
    - listing values the keywords missed, when the data makes them High or Medium;
@@ -118,8 +141,14 @@ Thick or Thin`: `VAGUE`). A trailing `etc` is cut (`Gray etc` → `Gray`).
      figure ours doesn't have (`Electric` stays `Electric`, not the document's `0.5 kW Electric`); values of its
      own are added at the level the data gives them, **Medium** at the least.
    - At most **3** values are added (`MAX_ADDED`), and only up to **4** High / Medium values (`THIN_TARGET`).
+     **Any other text ISQ** also gets a value that many products have and the list doesn't (`addCommon()`): on at least 3
+     products and 10% of those that fill the spec, at most 3 of them. `Ethernet` on 4 of 17 is never missing from the list;
+     which 6 are shown is still decided by rule 6.
 5. **A text ISQ keeps only its own values** (`declutter()`):
-   - **the MCAT itself is not an option**: `Dough Mixers` under the Dough Mixers MCAT's Mixer Type, `Milk
+   - when the live ISQ asks only **Yes / No** (`Nitrogen Flushing`) and our values come from a spec with another name
+     (`Packaging Type`: `Plastic Packet`, `Carton`), they are no answers and all go;
+   - **the MCAT itself is not an option** (nor `Label` under Label Type for Screen Printed Labels; `Fully Automatic` always
+     is, also when the MCAT's name says it): `Dough Mixers` under the Dough Mixers MCAT's Mixer Type, `Milk
 Processing Plant` under Milk Processing Plant and Machines, are left out;
    - values that **mix figures with words**: `Electric`, `Gas`, `1 HP`, `20 kW` under Power Source. A figure is
      a number with a unit (`1 HP`, `0.5 kW Electric`); counts and codes are not (`2 Seater`, `4 Trays`,
@@ -154,7 +183,7 @@ Processing Plant` under Milk Processing Plant and Machines, are left out;
 6. **Shown values:** the **top 6** (`topValues()`, `MAX_SHOWN_VALUES`), for every ISQ, Brand and Tier 2 too: the
    **High** ones first, then the **Medium** ones, each level by **fill rate** and, where that is the same, by
    **keyword share**. With more than 6 High, the same order decides which 6. A Low value only takes a place that is
-   left, when it was picked before it became Low (on no product). The rest stay in `values` ("+N more" in the table).
+   left in Tier 2 or Brand; a Tier 1 ISQ shows no Low value (below). The rest stay in `values` ("+N more" in the table).
    The picked values are then listed **from smallest to largest** by number (`inNumberOrder()` in `quantity.ts`):
    numbers, ranges, "Up to" and "Above" values, sizes (by the first side, then the next), temperatures (by the first
    figure as written), counts in words (`Single Door`, `Set of 6`, `G+1`) and codes with one prefix (`IP44`, `IP65`;
@@ -170,28 +199,29 @@ Processing Plant` under Milk Processing Plant and Machines, are left out;
 **ISQs of the MCAT**
 
 7. **Never** Price / Budget / Cost or City / Location (removed in the check step), and never Tier 3.
-8. **Tier 1** at any confidence; **Tier 2 only when High**.
+8. **Tier 1 only when High or Medium**; **Tier 2 only when High**. A Tier 1 ISQ with Low confidence isn't shown, also
+   when it moved up from Tier 2 or 3 (above). Brand with search cloud brands is the one exception (below).
 9. Two ISQs for one attribute (`Size` and `Dimensions`) are **both** shown, not merged; a value shown under
-   both stays under the one where it is stronger.
+   both stays under the one whose name says it (`Powder Coated` under Coating, not Material; `Fully Automatic` under
+   Automation Grade, not Machine Type: `nameFits()`), else the one where it is stronger (`Video Wall` under Application
+   on 13 products, not under Display Type on 3).
 10. The **tier decides**, with one exception: an ISQ left with **0 or 1 values** to show (after junk, values over
     6 words and the rules above are applied) is **not shown**, with the note "Only N value(s) left to show", and
     the final check fails on a shown ISQ with fewer than 2. Its values are its High and Medium ones; an ISQ with
     none of those shows the values it has (Low).
-11. **Every Tier 1 ISQ (High, Medium or Low) and every Tier 2 High ISQ is shown** — there is no cap on how many.
+11. **Every Tier 1 High or Medium ISQ and every Tier 2 High ISQ is shown** — there is no cap on how many.
     When no ISQ can use the document, no pairing call is made (`isqsNeedingDoc()`).
 12. The spec importance ranking (input 4) is used **last**: only to choose between two otherwise equal ISQs.
-13. **An MCAT shows at least 3 ISQs** (`fillThin()`, `MIN_SHOWN_ISQS`). One that shows fewer — a few listings,
-    where the model left everything in Tier 3 — is given more: the **live ISQs** (input 4) in their priority
-    order, then the **category document's** ISQs, each with its own values (junk left out, at least 2), scored
-    on the data and **Medium** at the least, a source the MCAT's name fixes still applied. A list that only
-    repeats an ISQ already shown (2 of its values shown elsewhere) is skipped. Lists the model also made a
-    Tier 1 or Tier 2 High ISQ for go first, and that ISQ is the one shown, with its listing evidence; a list the
-    model put in Tier 3 (or Tier 2 below High) isn't used, the tier is the model's call. Otherwise a new Tier 1
-    ISQ is added. Either way it is marked `added_from` (`live` / `doc`) and its note says why.
+13. **An MCAT that shows fewer than 3 ISQs is given more where it can be** (`fillThin()`, `MIN_SHOWN_ISQS`). An ISQ of
+    the model's that may be shown (rule 8) but was left with 0 or 1 values takes those of the **live ISQ** (input 4) it
+    matches, else of the **category document's** (junk left out, at least 2), scored on the data and **Medium** at the
+    least, a source the MCAT's name fixes still applied. A list that only repeats an ISQ already shown (2 of its values
+    shown elsewhere) is skipped. It is marked `added_from` (`live` / `doc`) and its note says why. No new ISQ is made:
+    it would be Tier 1 with Low confidence. So an MCAT can show fewer than 3.
 
-**Shown** (`isShown()`) means Tier 1 (High, Medium or Low) or Tier 2 High, with at least 2 values to show — nothing else (never Price or
+**Shown** (`isShown()`) means Tier 1 High or Medium, or Tier 2 High, with at least 2 values to show — nothing else (never Price or
 Location). The "Shown" tag, the table's "N ISQs shown" count and the "Selected ISQs (.json)" download all use it,
-so a result saved under earlier rules reads the same way: every Tier 1 / Tier 2 High ISQ is in the download.
+so a result saved under earlier rules reads the same way: every Tier 1 High / Medium and Tier 2 High ISQ is in the download.
 
 **Brand categories** (`applyBrandCategories()`, after every rule above). The MCAT Search Cloud's **Searchable**
 table lists the categories a buyer can move to; those reached by `Apply Brand: X` are this category's brands. Input
@@ -200,7 +230,7 @@ table lists the categories a buyer can move to; those reached by `Apply Brand: X
 - They go **first** in the Brand filter, in the table's order. Which are shown: the top 6, as for any ISQ (rule 6).
 - The brands **every other input** names follow (`otherBrands()`): the filter's own values, the keywords' and the
   listings' Brand, the live ISQ's Brand (input 4) and the spec audit's. Strongest first.
-- Spellings of one brand are one value: case, punctuation, spaces, company words (`Ltd`, `India`, `Equipments`) and
+- `Ingersoll Rand (IR)`, `Ingersoll Rand` and then `IR` are one brand, spaced as most sellers write it (`3M`, not `3 M`). Spellings of one brand are one value: case, punctuation, spaces, company words (`Ltd`, `India`, `Equipments`, `Healthcare`) and
   the category's own words are ignored, and a long name one letter off a brand category's (`Gobblar`) is that brand. So is a longer or shorter form of its name (`Crompton Greaves` for `Crompton`).
 - One of those is **shown** when it is backed by 2 listings (and 5% of those that fill Brand), 5% of the keyword
   demand, the live ISQ or the audit. The rest (one seller's word, little demand) stay in `values`, not shown. The level
@@ -217,19 +247,35 @@ table lists the categories a buyer can move to; those reached by `Apply Brand: X
 
   The fill rate shown is over all the brand fields together ("Brand", "Make", …).
 
-- With a brand category the Brand filter is shown whatever its tier (raised to Tier 1), and is made when there is none
+- With a brand category the Brand filter is shown whatever its tier and confidence (raised to Tier 1), and is made when there is none
   and two or more brands to show. Without one, its tier decides, and none is made. The limits on how many values and
   how strong don't apply to it.
 
 **On no product: Low** (`lowerUnlisted()` in `value-confidence.ts`, after the values are picked and checked). A value on
 none of the MCAT's products (0% fill rate) is **Low**, for every ISQ and for Brand, whatever its keyword demand, the
-category document, the live ISQ or the search cloud say. It changes the level only: the value is still shown.
+category document, the live ISQ or the search cloud say. It changes the level only: Tier 2 and Brand still show the
+value, Tier 1 doesn't.
 A value is on a product too when the seller wrote it in another unit (`4500 mm` for `4.5 m`), inside our range (`50 cum`
 in `30 - 84 m3/hr`) or as a kind of it (`Axial Piston` for `Piston`): `onProducts()` counts those first. With no
 products for the MCAT the fill rate is unknown, not zero, and the levels stay.
 A size is compared on length and width when only one side gives a height (`holdsSize()`): `20 x 10 x 8.5 ft` is on a
 product that says `20 x 10 ft`. It then gets the level its products and keywords give it, and never a lower one.
 Two different heights, or `10 x 20` and `20 x 10`, are not the same size.
+
+**The last rules** (`applyShowRules()` in `show-rules.ts`, at the very end of the run, on the final values and counts).
+Not for Brand, not for a level set by hand, and not for an MCAT with no products.
+
+- **In the live ISQ and in the product JSON: High.** A value that input 4 (the buyer form) lists for this ISQ and that
+  at least 1 product has is High, whatever its share.
+- **Any other value needs more than 1 product to be High** (`HIGH_MIN_LISTINGS`). On 1 it is Medium, however much it is
+  searched and whatever the category document says.
+- **A value in words under two ISQs** is shown under one only, picked as in rule 9 (`onlyOnce()`): a later step can
+  write two values the same way.
+- **No Low value in Tier 1** (`hideLow()`). A Tier 1 ISQ shows its High and Medium values only; the Low ones stay on it,
+  hidden. With fewer than 2 left it isn't shown. Tier 2 still shows a Low value when there is room.
+- **One-sided ISQ: not shown.** One value is on more than 80% of the products (`ONE_SIDED_TOP`) and every other one on
+  about 5%, at most 6% (`ONE_SIDED_REST`): `Semi Automatic` 92%, `Manual` 6%. Its values stay on it, hidden.
+- An ISQ left with fewer than 2 values isn't shown. Nothing is added to make up for an ISQ these rules hide.
 
 **Set by hand** (`VALUE_OVERRIDES` in `value-overrides.ts`, after the rule above, before the top 6 are picked). A level
 fixed for one value of one MCAT's ISQ wins over every rule: Air Compressor (1056), Tank Capacity, `300 L` is **High**.
@@ -267,7 +313,8 @@ duplicate values inside an ISQ or across ISQs. Anything that doesn't hold is a r
 On each filter: `selected` and `select_note` (why not), `selected_values` (the values shown, in order),
 `values` + `value_confidence` (the whole cleaned set, all levels; each value has `source`: `data`, `listing`
 `doc` or `live` (from the live ISQ in input 4), and `lifted` when the document raised it), `doc_isq` (the document ISQ it used), `unit` (a
-measurement's unit). The compact export ("Selected ISQs (.json)") holds only what is shown.
+measurement's unit). The compact export ("Selected ISQs (.json)") holds only what is shown. **An MCAT with no ISQ to
+show is hidden** (`hasNothingToShow()`): it isn't in the list of MCATs, only named under it, nor in the compact export.
 
 **AI-suggested values are gone.** The model is no longer asked for `suggested_values` (skill 10) and
 `ai_values` is no longer shown: what the data lacks comes from the category document. The table hides the

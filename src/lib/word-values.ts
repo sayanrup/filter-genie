@@ -1,10 +1,12 @@
 import type { Evidence, FilterRow } from "./filter-gen";
-import { MIN_VALUES } from "./select-isqs";
+import { MIN_VALUES, sameOption, saysMore } from "./select-isqs";
 import { levelFor, topValues, type ValueConfidence } from "./value-confidence";
 
 /*
  * The last look at the ISQs shown (skill 19): the model says which word values are one choice, which join two and
- * which don't belong; code decides what may change and counts the products. An ISQ is never hidden here.
+ * which don't belong; code decides what may change and counts the products. Different words are never made one value,
+ * whatever the model says; only where one value is the other with words after it ("Cardiac" / "Cardiac Imaging") is the
+ * model's word taken. An ISQ is never hidden here.
  */
 
 /** A value on this many products isn't dropped on the model's word alone. */
@@ -165,6 +167,7 @@ export function applyWordValues(
   data: unknown,
   questions: WordQuestion[],
   listing: Evidence["listing"],
+  mcat = "",
 ): { notes: string[]; warnings: string[] } {
   const notes: string[] = [];
   const warnings: string[] = [];
@@ -202,17 +205,30 @@ export function applyWordValues(
 
   for (const m of list(data, "merge")) {
     const f = words(m["isq"]);
-    const keep = String(m["keep"] ?? "").trim();
+    let keep = String(m["keep"] ?? "").trim();
     if (!f?.values.includes(keep)) continue;
-    const same = [
+    let named = [
       ...new Set(Array.isArray(m["same"]) ? m["same"].map((v) => String(v).trim()) : []),
     ].filter((v) => v !== keep && f.values.includes(v));
     // "Indoor" and "Outdoor" are never one choice called "Indoor and Outdoor".
-    const parts = partsOf(keep, same);
+    const parts = partsOf(keep, named);
     if (parts.length) {
       split(f, keep, parts);
       continue;
     }
+    // Of "Cardiac" and "Cardiac Imaging" the one on more products stays.
+    const most = named
+      .filter((v) => saysMore(keep, v))
+      .sort((a, b) => listingsOf(f, b) - listingsOf(f, a))[0];
+    if (most && listingsOf(f, most) > listingsOf(f, keep)) {
+      named = [keep, ...named.filter((v) => v !== most)];
+      keep = most;
+    }
+    // "LPG" is not "Gas": only the same words written differently are one value, or with words after them.
+    const same = named.filter((v) => sameOption(keep, v, f.name, mcat) || saysMore(keep, v));
+    const apart = named.filter((v) => !same.includes(v));
+    if (apart.length)
+      notes.push(`"${f.name}": ${apart.join(", ")} and ${keep} kept apart: different words.`);
     if (f.values.length - same.length < MIN_VALUES) continue;
     const vc = same.length ? joined(f, keep, same, listing) : null;
     if (!vc) continue;

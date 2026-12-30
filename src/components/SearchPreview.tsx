@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { FilterResult, FilterRow } from "@/lib/filter-gen";
+import { isEligible } from "@/lib/select-isqs";
 import { topValues } from "@/lib/value-confidence";
 
 type Device = "desktop" | "mobile";
@@ -139,9 +140,12 @@ export function SearchPreview({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [selections, setSelections] = useState<Record<string, string[]>>({});
 
-  // Tier 3 is "display only" — it never appears in the filter bar or sheet.
+  // Tier 3 is "display only" and Tier 1 Low isn't shown: neither appears in the filter bar or sheet.
   const filters = useMemo(
-    () => sortFilters(result.filters).filter((f) => f.tier !== "Tier 3"),
+    () =>
+      sortFilters(result.filters).filter(
+        (f) => f.tier === "Tier 2" || (f.tier === "Tier 1" && isEligible(f)),
+      ),
     [result],
   );
   const products = useMemo(() => buildProducts(result), [result]);
